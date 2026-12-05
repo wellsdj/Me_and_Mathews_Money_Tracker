@@ -5,7 +5,7 @@ A shared Slate Coasters money pot for two or more people, styled like a banking 
 ## Deploy on Vercel (about 5 minutes)
 
 1. Push this folder to a GitHub repo, then in Vercel choose **Add New → Project** and import it. Leave Framework Preset set to **Other**. There's no build step.
-2. **Storage:** in the project, open **Storage → Create → Blob**, keep it **Private**, and connect it to the project. This is Vercel's own storage, free on Hobby, and it adds `BLOB_READ_WRITE_TOKEN` automatically. Everything is kept in one small file, `slate-coasters/ledger.json`.
+2. **Storage:** in the project, open **Storage → Create → Blob**, keep it **Private**, and connect it to the project. This is Vercel's own storage, free on Hobby, and it adds `BLOB_STORE_ID` (or `BLOB_READ_WRITE_TOKEN` on older stores) automatically. Everything is kept in one small file, `slate-coasters/ledger.json`.
 3. **Environment variables** (Settings → Environment Variables):
    | Name | Required | What it does |
    |---|---|---|
