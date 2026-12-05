@@ -289,7 +289,7 @@ function renderHome() {
       <button id="me" aria-label="Settings">${avatar(S.me)}</button>
     </header>
 
-    ${d.persistent ? '' : '<div class="notice">Storage isn\'t connected, so balances live in memory and will be lost. Connect Upstash Redis under Storage in Vercel.</div>'}
+    ${d.persistent ? '' : '<div class="notice">Storage isn\'t connected, so balances live in memory and will be lost. In Vercel, go to Storage, create a Blob store and connect it to this project.</div>'}
 
     <section class="account">
       <div class="acct-top"><span>${esc(d.currency.name)}</span><span class="host">Host · ${esc(nameOf(config.host))}</span></div>

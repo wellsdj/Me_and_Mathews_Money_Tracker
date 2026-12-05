@@ -5,7 +5,7 @@ A shared Slate Coasters money pot for two or more people, styled like a banking 
 ## Deploy on Vercel (about 5 minutes)
 
 1. Push this folder to a GitHub repo, then in Vercel choose **Add New → Project** and import it. Leave Framework Preset set to **Other**. There's no build step.
-2. **Storage:** in the project, open **Storage → Create Database → Upstash (Redis)**, use the free plan, and connect it to the project. This adds `KV_REST_API_URL` and `KV_REST_API_TOKEN` automatically.
+2. **Storage:** in the project, open **Storage → Create → Blob**, keep it **Private**, and connect it to the project. This is Vercel's own storage, free on Hobby, and it adds `BLOB_READ_WRITE_TOKEN` automatically. Everything is kept in one small file, `slate-coasters/ledger.json`.
 3. **Environment variables** (Settings → Environment Variables):
    | Name | Required | What it does |
    |---|---|---|
@@ -13,9 +13,10 @@ A shared Slate Coasters money pot for two or more people, styled like a banking 
    | `SESSION_SECRET` | no | A long random string used to sign sessions (defaults to the password) |
    | `CURRENCY_NAME` | no | Defaults to `Slate Coasters` |
    | `CURRENCY_SYMBOL` | no | Defaults to `S` |
+   | `BLOB_ACCESS` | no | Set to `public` only if your Blob store is public (default `private`) |
 4. **Redeploy** so the variables take effect, then open the site.
 
-If storage isn't connected, the app shows a yellow warning, because balances would otherwise be lost.
+If the Blob store isn't connected, the app shows a yellow warning, because balances would otherwise be lost.
 
 ## How it works
 
