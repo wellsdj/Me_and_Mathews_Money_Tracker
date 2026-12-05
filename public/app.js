@@ -57,8 +57,17 @@ function greeting() {
   return h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
 }
 
-const LOGO = `<svg width="30" height="30" viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="#fff" stroke-width="3"/><circle cx="32" cy="32" r="21" fill="none" stroke="#fff" stroke-width="1.5" stroke-dasharray="2 3"/><circle cx="32" cy="32" r="11" fill="#fff"/></svg>`;
-const PADLOCK = `<svg width="13" height="15" viewBox="0 0 13 15" aria-hidden="true"><rect x="1" y="6" width="11" height="8.5" rx="1.2" fill="currentColor"/><path d="M3.5 6V4.3a3 3 0 0 1 6 0V6" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>`;
+const svg = (d, size = 20) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const ICON = {
+  home: svg('<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M10 21v-6h4v6"/>'),
+  statement: svg('<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>'),
+  manage: svg('<circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/>'),
+  plus: svg('<path d="M12 5v14M5 12h14"/>', 18),
+  minus: svg('<path d="M5 12h14"/>', 18),
+  power: svg('<path d="M12 3v8"/><path d="M6.3 6.3a8 8 0 1 0 11.4 0"/>', 18),
+  in: svg('<path d="M17 7 7 17M7 9v8h8"/>', 18),
+  out: svg('<path d="M7 17 17 7M9 7h8v8"/>', 18),
+};
 const TICK = `<svg width="26" height="26" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
 // ------------------------------------------------------------------ api
@@ -108,39 +117,46 @@ window.addEventListener('popstate', () => {
 });
 
 // ------------------------------------------------------------------ layout
-function shell(content, { tab = null, logon = false } = {}) {
-  const signedIn = S.token && S.data?.configured && person(S.me);
-  const masthead = `
-    <header class="masthead ${logon || (signedIn && tab) ? '' : 'plain'}">
-      <div class="wrap">
-        <div class="bar">
-          <div class="logo">${LOGO}<span>Slate Coasters</span></div>
-          <div class="bar-right">
-            <span class="secure">${PADLOCK}<span>Secure</span></span>
-            ${S.token ? '<button class="logoff" id="logoff">Log off</button>' : ''}
-          </div>
+function sidebar(tab) {
+  const mine = S.data.tx.filter((t) => (t.kind === 'in' || t.kind === 'out')).length;
+  const byMe = S.data.tx.filter((t) => (t.kind === 'in' || t.kind === 'out') && t.by === S.me).length;
+  const share = mine ? Math.round((byMe / mine) * 100) : 0;
+  const initials = nameOf(S.me).trim().split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
+  const item = (name, label, icon) => `<button data-nav="${name}" ${tab === name ? 'aria-current="page"' : ''}>${icon}<span>${label}</span></button>`;
+  return `
+    <aside class="side">
+      <div class="brand"><img src="/coin.png" alt="" /><span>Slate Coasters</span></div>
+      <div class="profile">
+        <div class="ring" style="--p:${share}" title="${esc(nameOf(S.me))} made ${share}% of payments"><span class="avatar">${esc(initials)}</span></div>
+        <p class="welcome">${greeting()},</p>
+        <p class="pname">${esc(nameOf(S.me))}</p>
+        <span class="pill ${iAmHost() ? '' : 'player'}">${iAmHost() ? 'Host' : 'Player'}</span>
+        <p class="ring-note">${mine ? `You made ${share}% of payments` : 'No payments yet'}</p>
+        <div class="quick">
+          <button data-quick="in" aria-label="Pay in" title="Pay in">${ICON.plus}</button>
+          <button data-quick="out" aria-label="Take out" title="Take out">${ICON.minus}</button>
+          <button id="logoff" aria-label="Log off" title="Log off">${ICON.power}</button>
         </div>
-        ${logon ? `
-          <div class="logon-hero">
-            <h1>Log on</h1>
-            <p>The shared pot for ${esc(curName())}.</p>
-          </div>` : ''}
-        ${signedIn && tab ? `
-          <div class="welcome">
-            <p class="greeting">${greeting()}, ${esc(nameOf(S.me))}</p>
-            <p class="lastlog">${S.lastLogon ? `Last logged on ${esc(fmtDateTime(S.lastLogon))}` : 'This is the first log on recorded.'}</p>
-            <nav class="tabs" aria-label="Sections">
-              <button data-tab="home" ${tab === 'home' ? 'aria-current="page"' : ''}>Account</button>
-              <button data-tab="manage" ${tab === 'manage' ? 'aria-current="page"' : ''}>Manage</button>
-            </nav>
-          </div>` : ''}
       </div>
-    </header>`;
-  $app.innerHTML = `${masthead}
-    <main><div class="wrap">${content}</div></main>
-    <footer><div class="wrap">Slate Coasters is a private ledger for game money between friends. Never share your password.</div></footer>`;
+      <nav class="menu" aria-label="Menu">
+        ${item('home', 'Home', ICON.home)}
+        ${item('statement', 'Statement', ICON.statement)}
+        ${item('manage', 'Manage', ICON.manage)}
+      </nav>
+      <p class="side-foot">${S.lastLogon ? `Last logged on ${esc(fmtDateTime(S.lastLogon))}` : 'First log on recorded'}</p>
+    </aside>`;
+}
+
+function shell(content, { tab = 'home', mode } = {}) {
+  const signedIn = S.token && S.data?.configured && person(S.me);
+  let inner;
+  if (mode === 'logon') inner = `<div class="window logon-win">${content}</div>`;
+  else if (!signedIn) inner = `<div class="window bare"><section class="content"><div class="brand bare-brand"><img src="/coin.png" alt="" /><span>Slate Coasters</span></div>${content}</section></div>`;
+  else inner = `<div class="window">${sidebar(tab)}<section class="content">${content}</section></div>`;
+  $app.innerHTML = `<div class="stage">${inner}<p class="stage-foot">A private ledger for game money between friends. Never share your password.</p></div>`;
   $app.querySelector('#logoff')?.addEventListener('click', () => logOff('You have logged off.'));
-  $app.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => go({ name: b.dataset.tab })));
+  $app.querySelectorAll('[data-nav]').forEach((b) => b.addEventListener('click', () => go({ name: b.dataset.nav })));
+  $app.querySelectorAll('[data-quick]').forEach((b) => b.addEventListener('click', () => go({ name: 'move', type: b.dataset.quick, step: 'form', expr: '', note: '' })));
 }
 
 const errorSummary = (msg) => msg ? `<div class="error-summary" role="alert" tabindex="-1"><h2>There is a problem</h2><p>${esc(msg)}</p></div>` : '';
@@ -156,6 +172,7 @@ function render() {
   if (v.name === 'move') return viewMove();
   if (v.name === 'detail') return viewDetail();
   if (v.name === 'manage') return viewManage();
+  if (v.name === 'statement') return viewStatement();
   if (v.name === 'people') return viewPeople();
   if (v.name === 'reset') return viewReset();
   return viewHome();
@@ -164,23 +181,29 @@ function render() {
 // ---- log on
 function viewLogon() {
   shell(`
-    <div class="logon">
+    <div class="logon-art">
+      <img src="/coin.png" alt="" />
+      <h1>Slate Coasters</h1>
+      <p>The shared pot for you and your friends.</p>
+    </div>
+    <div class="logon-form">
+      <h2>Log on</h2>
+      <p class="lead">Enter the password to see the pot.</p>
       ${S.flash ? `<div class="notice">${esc(S.flash)}</div>` : ''}
       <div id="err"></div>
-      <form class="panel panel-pad" id="login" autocomplete="off" novalidate>
+      <form id="login" autocomplete="off" novalidate>
         <div class="form-group" id="pw-group">
           <label class="label" for="pw">Password</label>
-          <span class="hint">The password you and your friends agreed for this pot.</span>
           <input class="input" id="pw" type="password" autocomplete="current-password" spellcheck="false" />
         </div>
-        <div class="btn-row"><button class="btn btn-primary" id="go" type="submit">Log on</button></div>
+        <div class="btn-row"><button class="btn btn-primary" id="go" type="submit" style="min-width:160px">Log on</button></div>
       </form>
       <ul class="tips">
         <li>You'll be logged off after 10 minutes without activity.</li>
         <li>Closing this tab or app logs you off.</li>
         <li>Repeated wrong passwords lock logging on for 15 minutes.</li>
       </ul>
-    </div>`, { logon: true });
+    </div>`, { mode: 'logon' });
   const pw = $app.querySelector('#pw');
   setTimeout(() => pw.focus(), 30);
   on('#login', 'submit', async (e) => {
@@ -300,11 +323,116 @@ function txLine(t) {
   return `${verb} at ${fmtTime(t.at)}`;
 }
 
+const compact = (minor) => {
+  const v = minor / 100, a = Math.abs(v);
+  const n = a >= 1e6 ? (v / 1e6).toFixed(1) + 'M' : a >= 1e4 ? (v / 1e3).toFixed(1) + 'k' : a >= 1e3 ? (v / 1e3).toFixed(2) + 'k' : v.toFixed(0);
+  return sym() + n.replace(/\.0+([kM])$/, '$1');
+};
+
+function balanceChart(tx) {
+  const pts = tx.filter((t) => t.kind !== 'host').slice(0, 24).reverse().map((t) => ({ v: t.balanceAfter, at: t.at }));
+  if (pts.length < 2) return '<p class="chart-empty">Your balance history appears here after the first payment.</p>';
+  const W = 640, H = 210, L = 54, R = 18, T = 40, B = 26;
+  let lo = Math.min(...pts.map((p) => p.v)), hi = Math.max(...pts.map((p) => p.v));
+  if (lo === hi) { lo -= 100; hi += 100; }
+  const pad = (hi - lo) * 0.12; lo -= pad; hi += pad;
+  const x = (i) => L + (i * (W - L - R)) / (pts.length - 1);
+  const y = (v) => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
+  const P = pts.map((p, i) => [x(i), y(p.v)]);
+  let d = `M${P[0][0]},${P[0][1]}`;
+  for (let i = 1; i < P.length; i++) {
+    const [x0, y0] = P[i - 1], [x1, y1] = P[i], mx = (x0 + x1) / 2;
+    d += ` C${mx},${y0} ${mx},${y1} ${x1},${y1}`;
+  }
+  const area = `${d} L${P[P.length - 1][0]},${H - B} L${P[0][0]},${H - B} Z`;
+  const grid = [0, 0.5, 1].map((f) => {
+    const gv = lo + pad + f * (hi - lo - 2 * pad), gy = y(gv);
+    return `<line class="grid" x1="${L}" x2="${W - R}" y1="${gy}" y2="${gy}"/><text class="axis" x="${L - 8}" y="${gy + 4}" text-anchor="end">${esc(compact(Math.round(gv)))}</text>`;
+  }).join('');
+  const day = (t) => new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) + ' ' + fmtTime(t);
+  const [lx, ly] = P[P.length - 1];
+  const label = money(pts[pts.length - 1].v);
+  const bw = label.length * 7.4 + 18;
+  const bx = Math.min(Math.max(lx - bw / 2, L), W - R - bw);
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Balance over the last ${pts.length} transactions, now ${esc(label)}">
+    <defs><linearGradient id="fade" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#4f52d9" stop-opacity=".22"/><stop offset="1" stop-color="#4f52d9" stop-opacity="0"/></linearGradient></defs>
+    ${grid}
+    <path d="${area}" fill="url(#fade)"/>
+    <path class="line" d="${d}"/>
+    ${P.map(([px, py]) => `<circle class="dot" cx="${px}" cy="${py}" r="3.5"/>`).join('')}
+    <g class="bubble"><rect x="${bx}" y="${ly - 36}" width="${bw}" height="24" rx="6"/><text x="${bx + bw / 2}" y="${ly - 19.5}" text-anchor="middle">${esc(label)}</text></g>
+    <text class="axis" x="${L}" y="${H - 6}">${esc(day(pts[0].at))}</text>
+    <text class="axis" x="${W - R}" y="${H - 6}" text-anchor="end">${esc(day(pts[pts.length - 1].at))}</text>
+  </svg>`;
+}
+
+function statCard(kind, list) {
+  const total = list.reduce((a, t) => a + Math.abs(t.amount), 0);
+  const largest = list.reduce((a, t) => Math.max(a, Math.abs(t.amount)), 0);
+  const cls = kind === 'in' ? 'green' : 'pink';
+  return `
+    <div class="panel panel-pad stat">
+      <div class="panel-head">
+        <div><h3>${kind === 'in' ? 'Paid in' : 'Taken out'}</h3><p class="sub">${list.length} payment${list.length === 1 ? '' : 's'}</p></div>
+        <span class="chip ${kind}">${ICON[kind]}</span>
+      </div>
+      <div class="figs">
+        <div><div class="big num ${cls}">${m(total)}</div><div class="cap">Total</div></div>
+        <div><div class="big num ${cls}" style="font-size:18px">${m(largest)}</div><div class="cap">Largest</div></div>
+      </div>
+    </div>`;
+}
+
+const amountHtml = (t) => t.kind === 'start' ? m(t.amount) : m(t.amount, { sign: true });
+const amountCls = (t) => (t.kind === 'in' ? 'green' : t.kind === 'out' ? 'pink' : '');
+
 function viewHome() {
   const { config, balance, tx } = S.data;
-  const totIn = tx.filter((t) => t.kind === 'in').reduce((a, t) => a + t.amount, 0);
-  const totOut = tx.filter((t) => t.kind === 'out').reduce((a, t) => a - t.amount, 0);
+  const ins = tx.filter((t) => t.kind === 'in'), outs = tx.filter((t) => t.kind === 'out');
+  const recent = tx.filter((t) => t.kind !== 'host').slice(0, 6);
+  const opened = tx.length ? tx[tx.length - 1].at : config.createdAt;
+  const names = people().map((p) => p.name);
+  const namesText = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0];
 
+  shell(`
+    ${S.data.persistent ? '' : '<div class="notice warn"><strong>Storage is not connected.</strong> Balances are only held in memory and will be lost. In Vercel, open Storage, create a Blob store and connect it to this project.</div>'}
+    ${S.failedSince ? `<div class="notice warn">There ${S.failedSince === 1 ? 'was 1 unsuccessful attempt' : `were ${S.failedSince} unsuccessful attempts`} to log on since the last successful log on.</div>` : ''}
+    <div class="home">
+      <div class="col">
+        <div class="panel panel-pad">
+          <div class="panel-head"><h2 class="sec-h">Balance history</h2><span class="range">Last ${Math.min(24, tx.filter((t) => t.kind !== 'host').length)} transactions</span></div>
+          ${balanceChart(tx)}
+        </div>
+        <div class="stats">${statCard('in', ins)}${statCard('out', outs)}</div>
+      </div>
+      <div class="col right">
+        <div class="baltile ${balance < 0 ? 'neg' : ''}">
+          <button class="plus" data-quick-home="in" aria-label="Pay in">${ICON.plus}</button>
+          <div><div class="lbl">Balance</div><div class="amt num">${m(balance)}</div></div>
+        </div>
+        <div class="potcard">
+          <div class="top"><span class="kind">Shared pot, hosted by ${esc(nameOf(config.host))}</span><img src="/coin.png" alt="" /></div>
+          <div class="ref-lbl">Opening balance</div><div class="ref num">${esc(sym())} ${esc(nf.format(config.start / 100))}</div>
+          <div class="who">Opened ${esc(new Date(opened).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }))} by ${esc(namesText)}</div>
+        </div>
+        <div class="panel panel-pad">
+          <div class="panel-head"><h2 class="sec-h">Recent</h2>${tx.length > 6 ? '<button class="link" id="all">See all</button>' : ''}</div>
+          ${recent.length ? `<ul class="recent">${recent.map((t) => `
+            <li><button data-id="${t.id}">
+              <span class="tx"><span class="t">${esc(txTitle(t))}</span><span class="s">${esc(nameOf(t.by))}, ${fmtTime(t.at)}</span></span>
+              <span class="a num ${amountCls(t)}">${amountHtml(t)}</span>
+            </button></li>`).join('')}</ul>` : '<p class="empty">No payments yet.</p>'}
+        </div>
+      </div>
+    </div>`, { tab: 'home' });
+
+  $app.querySelectorAll('[data-quick-home]').forEach((b) => b.addEventListener('click', () => go({ name: 'move', type: 'in', step: 'form', expr: '', note: '' })));
+  $app.querySelectorAll('.recent [data-id]').forEach((b) => b.addEventListener('click', () => go({ name: 'detail', id: b.dataset.id })));
+  on('#all', 'click', () => go({ name: 'statement' }));
+}
+
+function viewStatement() {
+  const { tx } = S.data;
   const groups = [];
   for (const t of tx) {
     const label = dayLabel(t.at);
@@ -312,52 +440,18 @@ function viewHome() {
     if (!g || g.label !== label) groups.push((g = { label, items: [] }));
     g.items.push(t);
   }
-
   shell(`
-    ${S.data.persistent ? '' : '<div class="notice warn"><strong>Storage is not connected.</strong> Balances are only held in memory and will be lost. In Vercel, open Storage, create a Blob store and connect it to this project.</div>'}
-    ${S.failedSince ? `<div class="notice warn">There ${S.failedSince === 1 ? 'was 1 unsuccessful attempt' : `were ${S.failedSince} unsuccessful attempts`} to log on since the last successful log on.</div>` : ''}
-
-    <section class="account" aria-labelledby="acct-name">
-      <div class="acct-head">
-        <div>
-          <h1 class="acct-name" id="acct-name">Shared pot account</h1>
-          <p class="acct-sub">${esc(curName())}, hosted by ${esc(nameOf(config.host))}</p>
-        </div>
-        <div class="acct-bal">
-          <span class="lbl">Balance</span>
-          <span class="amt num ${balance < 0 ? 'neg' : ''}">${m(balance)}</span>
-        </div>
-      </div>
-      <dl class="facts">
-        <div class="wide"><dt>Opening balance</dt><dd class="num">${m(config.start)}</dd></div>
-        <div><dt>Paid in</dt><dd class="num ${totIn ? 'in' : ''}">${m(totIn)}</dd></div>
-        <div><dt>Taken out</dt><dd class="num">${m(totOut)}</dd></div>
-      </dl>
-      <div class="acct-actions">
-        <button class="btn btn-primary" data-move="in">Pay in</button>
-        <button class="btn btn-secondary" data-move="out">Take out</button>
-      </div>
-    </section>
-
-    <h2 class="sec-h">Transactions</h2>
-    <div class="statement">
-      <div class="st-cols"><span>Description</span><span>Amount and balance</span></div>
+    <h1 class="page-h">Statement</h1>
+    <p class="lead">Every payment into and out of the pot, newest first. Select one for its details.</p>
+    <div class="panel statement">
       ${groups.length ? groups.map((g) => `
-        <div class="st-date"><span>${esc(g.label)}</span></div>
+        <div class="st-date">${esc(g.label)}</div>
         ${g.items.map((t) => `
           <button class="st-row" data-id="${t.id}">
-            <span class="st-desc">
-              <span class="t">${esc(txTitle(t))}</span>
-              <span class="s">${txLine(t)}</span>
-            </span>
-            ${t.kind === 'host' ? '' : `<span class="st-amt num">
-              <span class="a ${t.kind === 'in' ? 'in' : ''}">${t.kind === 'start' ? m(t.amount) : m(t.amount, { sign: true })}</span>
-              <span class="b">${m(t.balanceAfter)}</span>
-            </span>`}
-          </button>`).join('')}`).join('') : '<p class="empty">No transactions yet. Pay in or take out to get started.</p>'}
-    </div>`, { tab: 'home' });
-
-  $app.querySelectorAll('[data-move]').forEach((b) => b.addEventListener('click', () => go({ name: 'move', type: b.dataset.move, step: 'form', expr: '', note: '' })));
+            <span class="st-desc"><span class="t">${esc(txTitle(t))}</span><span class="s">${txLine(t)}</span></span>
+            ${t.kind === 'host' ? '' : `<span class="st-amt num"><span class="a ${amountCls(t)}">${amountHtml(t)}</span><span class="b">Balance ${m(t.balanceAfter)}</span></span>`}
+          </button>`).join('')}`).join('') : '<p class="empty">No transactions yet.</p>'}
+    </div>`, { tab: 'statement' });
   $app.querySelectorAll('.st-row').forEach((b) => b.addEventListener('click', () => go({ name: 'detail', id: b.dataset.id })));
 }
 
@@ -377,7 +471,7 @@ function viewMove() {
       <div class="btn-row">
         <button class="btn btn-primary" id="home">Back to account</button>
         <button class="btn btn-secondary" id="again">${verb} again</button>
-      </div>`, { tab: null });
+      </div>`);
     on('#home', 'click', () => go({ name: 'home' }));
     on('#again', 'click', () => go({ name: 'move', type: v.type, step: 'form', expr: '', note: '' }));
     return;
@@ -490,7 +584,7 @@ function viewDetail() {
   if (!t) return go({ name: 'home' });
   const type = { in: 'Pay in', out: 'Take out', start: 'Opening balance', host: 'Host change' }[t.kind];
   shell(`
-    <button class="back" id="back">Back to account</button>
+    <button class="back" id="back">Back</button>
     <h1 class="page-h">${esc(txTitle(t))}</h1>
     <p class="lead">${esc(fmtDateTime(t.at))}</p>
     <div class="panel">
@@ -503,7 +597,7 @@ function viewDetail() {
         ${t.kind === 'host' ? '' : `<div class="r"><dt>Balance after</dt><dd class="num">${m(t.balanceAfter)}</dd></div>`}
         <div class="r"><dt>Transaction reference</dt><dd class="num">${esc(t.id.toUpperCase())}</dd></div>
       </dl>
-    </div>`);
+    </div>`, { tab: 'statement' });
   on('#back', 'click', () => history.back());
 }
 
@@ -600,7 +694,7 @@ function viewPeople() {
         </div>`).join('')}
       ${v.list.length < 8 ? '<button class="btn-link" id="add">Add another person</button>' : ''}
     </div>
-    <div class="btn-row"><button class="btn btn-primary" id="save">Save changes</button><button class="btn-link" id="cancel">Cancel</button></div>`);
+    <div class="btn-row"><button class="btn btn-primary" id="save">Save changes</button><button class="btn-link" id="cancel">Cancel</button></div>`, { tab: 'manage' });
   $app.querySelectorAll('[data-i]').forEach((el) => el.addEventListener('input', () => (v.list[+el.dataset.i].name = el.value)));
   $app.querySelectorAll('[data-rm]').forEach((el) => el.addEventListener('click', () => { v.list.splice(+el.dataset.rm, 1); render(); }));
   on('#add', 'click', () => { v.list.push({ id: null, name: '' }); render(); $app.querySelector(`[data-i="${v.list.length - 1}"]`)?.focus(); });
@@ -627,7 +721,7 @@ function viewReset() {
         <input class="input short" id="confirm-text" autocomplete="off" autocapitalize="characters" spellcheck="false" />
       </div>
     </div>
-    <div class="btn-row"><button class="btn btn-warning" id="do" disabled>Close the pot</button><button class="btn-link" id="cancel">Cancel</button></div>`);
+    <div class="btn-row"><button class="btn btn-warning" id="do" disabled>Close the pot</button><button class="btn-link" id="cancel">Cancel</button></div>`, { tab: 'manage' });
   const input = $app.querySelector('#confirm-text');
   const btn = $app.querySelector('#do');
   input.addEventListener('input', () => (btn.disabled = input.value.trim().toUpperCase() !== 'CLOSE'));
@@ -645,7 +739,7 @@ function showTimeoutWarning() {
   if ($overlay.innerHTML) return;
   $overlay.innerHTML = `
     <div class="overlay" role="alertdialog" aria-modal="true" aria-labelledby="to-h">
-      <div class="dialog"><div class="dialog-top"></div><div class="dialog-body">
+      <div class="dialog"><div>
         <h2 id="to-h">Are you still there?</h2>
         <p>For your security, you'll be logged off in <strong id="to-s">60</strong> seconds.</p>
         <div class="btn-row" style="margin-top:18px">
@@ -675,7 +769,7 @@ setInterval(() => {
 
 // keep the statement current while someone else uses it
 setInterval(() => {
-  if (!document.hidden && S.token && S.data?.configured && S.view.name === 'home' && !$overlay.innerHTML) refresh();
+  if (!document.hidden && S.token && S.data?.configured && ['home', 'statement'].includes(S.view.name) && !$overlay.innerHTML) refresh();
 }, 10000);
 
 document.addEventListener('visibilitychange', () => {
