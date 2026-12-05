@@ -9,23 +9,31 @@ A shared Slate Coasters money pot for two or more people, styled like a banking 
 3. **Environment variables** (Settings → Environment Variables):
    | Name | Required | What it does |
    |---|---|---|
-   | `APP_PASSWORD` | yes | The password you both type to open the app |
-   | `SESSION_SECRET` | no | A long random string used to sign sessions (defaults to the password) |
+   | `APP_PASSWORD` | yes | The password you both type to log on (8+ characters) |
+   | `SESSION_SECRET` | no | 32+ random characters to sign sessions. If unset, a random secret is generated and kept in Blob storage |
    | `CURRENCY_NAME` | no | Defaults to `Slate Coasters` |
    | `CURRENCY_SYMBOL` | no | Defaults to `S` |
    | `BLOB_ACCESS` | no | Set to `public` only if your Blob store is public (default `private`) |
-4. **Redeploy** so the variables take effect, then open the site.
+4. **Redeploy** (Deployments → ⋯ → Redeploy). Vercel only applies new or changed variables to new deployments.
 
 If the Blob store isn't connected, the app shows a yellow warning, because balances would otherwise be lost.
 
 ## How it works
 
-- **Password:** you need it every time you open the app in a new tab or relaunch it. The app also locks after 5 minutes in the background. Sessions expire after 12 hours.
-- **Setup:** on first open, set the starting amount, add people and pick the host.
-- **Who's who:** each device remembers which person is using it, so the log shows who did what.
-- **Host:** only the host can hand hosting to someone else, edit people or reset the pot. Host changes appear in the log.
-- **Sums:** `+ − × ÷ ^ ( ) %` are supported, plus implicit multiplication like `2(3+4)`. The server checks every sum again; it never uses `eval`.
-- **Live:** the balance refreshes every few seconds, so you both see each other's changes.
+- **Setup:** on first log on you set the opening balance, add people and choose the host.
+- **Pay in and take out:** enter an amount (sums like `(150 + 50) × 3` work and follow BODMAS), check the details, then confirm.
+- **Statement:** every transaction is listed by day with who made it, the time and the balance afterwards. Tap one for full details.
+- **Host:** only the host can hand the role over, edit people, log off all devices or close the pot.
+
+## Security
+
+- **Password** comes from `APP_PASSWORD` (at least 8 characters). It is never stored or sent anywhere else.
+- **Brute-force protection:** 5 wrong attempts lock that device for 15 minutes, doubling for each further failure. 25 failures from anywhere in 15 minutes pause logging on for everyone. IP addresses are hashed, never stored.
+- **Sessions** are signed with a random secret kept in private storage (or `SESSION_SECRET` if you set one, 32+ characters), never with the password. They last 30 minutes, renew while you use the app, and end after 8 hours regardless.
+- **Logged off automatically** after 10 minutes without activity (with a warning at 9), after 5 minutes in the background, and when the tab or app is closed.
+- **Log off all devices** (host only) rotates the signing secret so every session ends.
+- After logging on you see when the pot was last logged on to, and how many failed attempts there were since.
+- Strict security headers: Content-Security-Policy with no third-party code, HSTS, no framing, no referrer.
 
 ## Local development
 

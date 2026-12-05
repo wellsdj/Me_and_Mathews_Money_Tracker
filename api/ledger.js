@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { readJson, send } from '../lib/http.js';
-import { isAuthed } from '../lib/auth.js';
+import { session, renew, rotateSecret } from '../lib/auth.js';
 import * as store from '../lib/store.js';
 import { toMinor, CalcError } from '../public/calc.js';
 
@@ -26,7 +26,10 @@ function personIn(config, pid) {
 
 export default async function handler(req, res) {
   try {
-    if (!isAuthed(req)) return send(res, 401, { error: 'Please sign in' });
+    const sess = await session(req);
+    if (!sess) return send(res, 401, { error: 'Your session has ended. Please log on again.' });
+    const fresh = await renew(sess);
+    if (fresh) res.setHeader('X-Session-Token', fresh);
 
     if (req.method === 'GET') return send(res, 200, await state());
     if (req.method !== 'POST') return send(res, 405, { error: 'Method not allowed' });
@@ -79,7 +82,7 @@ export default async function handler(req, res) {
       if (!host) return send(res, 400, { error: 'Unknown person' });
       if (config.host === host.id) return send(res, 200, await state());
       if (config.host !== by.id) return send(res, 403, { error: 'Only the current host can hand over hosting' });
-      await store.saveConfig({ ...config, host: host.id });
+      await store.updateConfig((c) => ({ ...c, host: host.id }));
       await store.apply(0, { id: id(), kind: 'host', amount: 0, note: `${host.name} is now the host`, target: host.id, by: by.id, at: now });
       return send(res, 200, await state());
     }
@@ -95,8 +98,14 @@ export default async function handler(req, res) {
       }
       if (!people.some((p) => p.id === config.host)) return send(res, 400, { error: "You can't remove the host" });
       if (config.host !== by.id) return send(res, 403, { error: 'Only the host can edit people' });
-      await store.saveConfig({ ...config, people });
+      await store.updateConfig((c) => ({ ...c, people }));
       return send(res, 200, await state());
+    }
+
+    if (action === 'logoffAll') {
+      if (config.host !== by.id) return send(res, 403, { error: 'Only the host can log off all devices' });
+      await rotateSecret();
+      return send(res, 200, { ok: true });
     }
 
     if (action === 'reset') {

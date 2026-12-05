@@ -1,675 +1,688 @@
-import { evaluate, toMinor, isPlainNumber } from './calc.js';
+import { toMinor, isPlainNumber } from './calc.js';
 
-// ---------------------------------------------------------------- state
+// ------------------------------------------------------------------ state
 const S = {
   token: sessionStorage.getItem('sc_token'),
+  lastLogon: JSON.parse(sessionStorage.getItem('sc_logon') || 'null'),
   me: localStorage.getItem('sc_me'),
   data: null,
-  shownBalance: null,
-  seenTx: new Set(),
-  sheet: null,
+  view: { name: 'home' },
+  flash: null,          // message shown on the log on page
+  lastActivity: Date.now(),
   hiddenAt: 0,
 };
-const LOCK_AFTER_HIDDEN_MS = 5 * 60 * 1000;
-const AVATAR = ['#a9bccd', '#d2bfa6', '#aec7a5', '#cdb0c0', '#b9b5dc', '#d6c895', '#9ccbc6', '#d3aca1'];
+const IDLE_WARN = 9 * 60e3;
+const IDLE_LOGOFF = 10 * 60e3;
+const HIDDEN_LOGOFF = 5 * 60e3;
 
 const $app = document.getElementById('app');
-const $sheetRoot = document.getElementById('sheet-root');
-const $toast = document.getElementById('toast');
+const $overlay = document.getElementById('overlay-root');
 
-// ---------------------------------------------------------------- helpers
+// ------------------------------------------------------------------ helpers
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const nf = new Intl.NumberFormat('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const sym = () => esc(S.data?.currency?.symbol ?? 'S');
+const sym = () => S.data?.currency?.symbol ?? 'S';
+const curName = () => S.data?.currency?.name ?? 'Slate Coasters';
 
+// plain text money; escape when inserting
 function money(minor, { sign = false } = {}) {
-  const neg = minor < 0;
   const body = sym() + nf.format(Math.abs(minor) / 100);
-  if (neg) return '−' + body;
+  if (minor < 0) return '−' + body;
   return sign && minor > 0 ? '+' + body : body;
 }
-function moneyParts(minor) {
-  const [whole, dec] = nf.format(Math.abs(minor) / 100).split('.');
-  return { neg: minor < 0, whole, dec };
-}
+const m = (minor, opts) => esc(money(minor, opts));
 
 const people = () => S.data?.config?.people ?? [];
 const person = (id) => people().find((p) => p.id === id);
 const nameOf = (id) => person(id)?.name ?? 'Someone';
-const isHost = (id) => S.data?.config?.host === id;
-const initials = (n) => (n || '?').trim().split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
-function avatar(id, cls = '') {
-  const i = Math.max(0, people().findIndex((p) => p.id === id));
-  return `<span class="avatar ${cls}" style="background:${AVATAR[i % AVATAR.length]}">${esc(initials(nameOf(id)))}</span>`;
-}
+const hostId = () => S.data?.config?.host;
+const iAmHost = () => S.me && S.me === hostId();
 
-const prettyExpr = (e) => String(e || '')
-  .replace(/\*/g, '×').replace(/\//g, '÷').replace(/-/g, '−')
-  .replace(/\s*([+−×÷^])\s*/g, ' $1 ').replace(/\(\s+/g, '(').trim();
+const toApiExpr = (e) => String(e).replace(/−/g, '-').replace(/×/g, '*').replace(/÷/g, '/');
+const prettyExpr = (e) => String(e || '').replace(/\*/g, '×').replace(/\//g, '÷').replace(/-/g, '−')
+  .replace(/\s*([+−×÷^])\s*/g, ' $1 ').replace(/\(\s+/g, '(').replace(/\s+\)/g, ')').trim();
 
-const time = (t) => new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+const fmtTime = (t) => new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+const fmtDateLong = (t) => new Date(t).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+const fmtDateTime = (t) => `${new Date(t).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })} at ${fmtTime(t)}`;
 function dayLabel(t) {
-  const d = new Date(t); const today = new Date();
-  const y = new Date(); y.setDate(today.getDate() - 1);
+  const d = new Date(t), today = new Date(), y = new Date();
+  y.setDate(today.getDate() - 1);
   if (d.toDateString() === today.toDateString()) return 'Today';
   if (d.toDateString() === y.toDateString()) return 'Yesterday';
-  return d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', ...(d.getFullYear() !== today.getFullYear() ? { year: 'numeric' } : {}) });
+  return fmtDateLong(t);
+}
+function greeting() {
+  const h = new Date().getHours();
+  return h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
 }
 
-let toastTimer;
-function toast(msg, err = false) {
-  $toast.textContent = msg;
-  $toast.className = 'toast show' + (err ? ' err' : '');
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => ($toast.className = 'toast' + (err ? ' err' : '')), 2600);
-}
-const haptic = (ms = 8) => navigator.vibrate?.(ms);
+const LOGO = `<svg width="30" height="30" viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="#fff" stroke-width="3"/><circle cx="32" cy="32" r="21" fill="none" stroke="#fff" stroke-width="1.5" stroke-dasharray="2 3"/><circle cx="32" cy="32" r="11" fill="#fff"/></svg>`;
+const PADLOCK = `<svg width="13" height="15" viewBox="0 0 13 15" aria-hidden="true"><rect x="1" y="6" width="11" height="8.5" rx="1.2" fill="currentColor"/><path d="M3.5 6V4.3a3 3 0 0 1 6 0V6" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>`;
+const TICK = `<svg width="26" height="26" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
-const ICON = {
-  plus: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
-  minus: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 12h14"/></svg>',
-  in: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M17 7 7 17M7 8v9h9"/></svg>',
-  out: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M8 7h9v9"/></svg>',
-  crown: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="m3 8 4.5 4L12 5l4.5 7L21 8l-2 11H5L3 8Z"/></svg>',
-  flag: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 21V4m0 0h11l-2 4 2 4H5"/></svg>',
-  gear: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>',
-  close: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>',
-  x: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>',
-  check: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5 9-10"/></svg>',
-  back: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg>',
-};
-
-// ---------------------------------------------------------------- api
+// ------------------------------------------------------------------ api
 async function api(method, body) {
   const r = await fetch('/api/ledger', {
     method,
     headers: { Authorization: `Bearer ${S.token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
+  const fresh = r.headers.get('X-Session-Token');
+  if (fresh) { S.token = fresh; sessionStorage.setItem('sc_token', fresh); }
   const data = await r.json().catch(() => ({}));
-  if (r.status === 401) { lock(); throw new Error('Session expired, sign in again'); }
-  if (!r.ok) throw new Error(data.error || 'Something went wrong');
+  if (r.status === 401) { logOff('Your session has ended. Please log on again.'); throw new Error('Session ended'); }
+  if (!r.ok) throw new Error(data.error || 'Something went wrong. Please try again.');
   return data;
 }
+const act = (body) => api('POST', { ...body, by: S.me });
 
-async function act(body) {
-  const data = await api('POST', { ...body, by: S.me });
-  setData(data);
-  return data;
-}
-
-function setData(data) {
-  const prevKey = S.data && JSON.stringify([S.data.balance, S.data.tx?.[0]?.id, S.data.config]);
-  S.data = data;
-  const key = JSON.stringify([data.balance, data.tx?.[0]?.id, data.config]);
-  if (key !== prevKey) render();
-}
-
-async function refresh() {
+async function refresh({ rerender = true } = {}) {
   if (!S.token) return;
-  try { setData(await api('GET')); } catch (e) { if (S.token) console.warn(e); }
+  try {
+    const before = S.data && JSON.stringify([S.data.balance, S.data.tx[0]?.id, S.data.config]);
+    S.data = await api('GET');
+    const after = JSON.stringify([S.data.balance, S.data.tx[0]?.id, S.data.config]);
+    if (rerender && before !== after) render();
+  } catch (e) { console.warn(e.message); }
 }
 
-function lock() {
-  S.token = null; S.data = null; S.shownBalance = null; S.seenTx.clear();
-  sessionStorage.removeItem('sc_token');
-  closeSheet(true);
+function logOff(message) {
+  S.token = null; S.data = null; S.lastLogon = null;
+  sessionStorage.removeItem('sc_token'); sessionStorage.removeItem('sc_logon');
+  S.flash = message || null;
+  S.view = { name: 'home' };
+  $overlay.innerHTML = '';
   render();
 }
 
-// ---------------------------------------------------------------- render
-function render() {
-  if (!S.token) return renderLock();
-  if (!S.data) { $app.innerHTML = '<div class="loading"><div class="spinner"></div></div>'; refresh(); return; }
-  if (!S.data.configured) return renderSetup();
-  if (!person(S.me)) return renderWho();
-  renderHome();
+// ------------------------------------------------------------------ navigation
+function go(view) {
+  S.view = view;
+  history.pushState({ n: Date.now() }, '');
+  render();
+  window.scrollTo(0, 0);
+}
+window.addEventListener('popstate', () => {
+  if (S.view.name !== 'home') { S.view = { name: 'home' }; render(); }
+});
+
+// ------------------------------------------------------------------ layout
+function shell(content, { tab = null, logon = false } = {}) {
+  const signedIn = S.token && S.data?.configured && person(S.me);
+  const masthead = `
+    <header class="masthead ${logon || (signedIn && tab) ? '' : 'plain'}">
+      <div class="wrap">
+        <div class="bar">
+          <div class="logo">${LOGO}<span>Slate Coasters</span></div>
+          <div class="bar-right">
+            <span class="secure">${PADLOCK}<span>Secure</span></span>
+            ${S.token ? '<button class="logoff" id="logoff">Log off</button>' : ''}
+          </div>
+        </div>
+        ${logon ? `
+          <div class="logon-hero">
+            <h1>Log on</h1>
+            <p>The shared pot for ${esc(curName())}.</p>
+          </div>` : ''}
+        ${signedIn && tab ? `
+          <div class="welcome">
+            <p class="greeting">${greeting()}, ${esc(nameOf(S.me))}</p>
+            <p class="lastlog">${S.lastLogon ? `Last logged on ${esc(fmtDateTime(S.lastLogon))}` : 'This is the first log on recorded.'}</p>
+            <nav class="tabs" aria-label="Sections">
+              <button data-tab="home" ${tab === 'home' ? 'aria-current="page"' : ''}>Account</button>
+              <button data-tab="manage" ${tab === 'manage' ? 'aria-current="page"' : ''}>Manage</button>
+            </nav>
+          </div>` : ''}
+      </div>
+    </header>`;
+  $app.innerHTML = `${masthead}
+    <main><div class="wrap">${content}</div></main>
+    <footer><div class="wrap">Slate Coasters is a private ledger for game money between friends. Never share your password.</div></footer>`;
+  $app.querySelector('#logoff')?.addEventListener('click', () => logOff('You have logged off.'));
+  $app.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => go({ name: b.dataset.tab })));
 }
 
-function renderLock() {
-  $app.innerHTML = `
-    <section class="lock">
-      <div class="brand"><img src="/icon.svg" alt="" />Slate Coasters</div>
-      <h1>Welcome back</h1>
-      <p>Enter the password to continue.</p>
-      <form id="login" autocomplete="off">
-        <input class="input" id="pw" type="password" placeholder="Password" autocomplete="current-password" autofocus />
-        <button class="btn btn-primary btn-block" id="go">Continue</button>
-        <div class="hint err" id="err"></div>
+const errorSummary = (msg) => msg ? `<div class="error-summary" role="alert" tabindex="-1"><h2>There is a problem</h2><p>${esc(msg)}</p></div>` : '';
+const on = (sel, ev, fn) => $app.querySelector(sel)?.addEventListener(ev, fn);
+
+// ------------------------------------------------------------------ render
+function render() {
+  if (!S.token) return viewLogon();
+  if (!S.data) { shell('<p class="loading">Loading your account…</p>'); refresh(); return; }
+  if (!S.data.configured) return viewSetup();
+  if (!person(S.me)) return viewWho();
+  const v = S.view;
+  if (v.name === 'move') return viewMove();
+  if (v.name === 'detail') return viewDetail();
+  if (v.name === 'manage') return viewManage();
+  if (v.name === 'people') return viewPeople();
+  if (v.name === 'reset') return viewReset();
+  return viewHome();
+}
+
+// ---- log on
+function viewLogon() {
+  shell(`
+    <div class="logon">
+      ${S.flash ? `<div class="notice">${esc(S.flash)}</div>` : ''}
+      <div id="err"></div>
+      <form class="panel panel-pad" id="login" autocomplete="off" novalidate>
+        <div class="form-group" id="pw-group">
+          <label class="label" for="pw">Password</label>
+          <span class="hint">The password you and your friends agreed for this pot.</span>
+          <input class="input" id="pw" type="password" autocomplete="current-password" spellcheck="false" />
+        </div>
+        <div class="btn-row"><button class="btn btn-primary" id="go" type="submit">Log on</button></div>
       </form>
-    </section>`;
-  const form = $app.querySelector('#login');
-  const pw = form.querySelector('#pw');
-  setTimeout(() => pw.focus(), 50);
-  form.addEventListener('submit', async (e) => {
+      <ul class="tips">
+        <li>You'll be logged off after 10 minutes without activity.</li>
+        <li>Closing this tab or app logs you off.</li>
+        <li>Repeated wrong passwords lock logging on for 15 minutes.</li>
+      </ul>
+    </div>`, { logon: true });
+  const pw = $app.querySelector('#pw');
+  setTimeout(() => pw.focus(), 30);
+  on('#login', 'submit', async (e) => {
     e.preventDefault();
-    const btn = form.querySelector('#go');
-    btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>';
+    const btn = $app.querySelector('#go');
+    const showErr = (msg) => {
+      $app.querySelector('#err').innerHTML = errorSummary(msg);
+      $app.querySelector('#pw-group').classList.add('has-error');
+      btn.disabled = false; btn.textContent = 'Log on';
+      pw.value = ''; pw.focus();
+    };
+    if (!pw.value) return showErr('Enter your password.');
+    btn.disabled = true; btn.textContent = 'Logging on…';
     try {
       const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: pw.value }) });
       const data = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(data.error || 'Could not sign in');
-      S.token = data.token;
+      if (!r.ok) return showErr(data.error || 'We could not log you on. Please try again.');
+      S.token = data.token; S.lastLogon = data.lastLogon; S.flash = null;
+      S.failedSince = data.failedSince || 0;
       sessionStorage.setItem('sc_token', data.token);
+      sessionStorage.setItem('sc_logon', JSON.stringify(data.lastLogon));
+      S.lastActivity = Date.now();
       render();
-    } catch (err) {
-      form.querySelector('#err').textContent = err.message;
-      form.classList.remove('shake'); void form.offsetWidth; form.classList.add('shake');
-      haptic(30);
-      btn.disabled = false; btn.textContent = 'Continue';
-      pw.select();
+    } catch {
+      showErr('We could not reach the server. Check your connection and try again.');
     }
   });
 }
 
-function renderSetup() {
-  const draft = { start: '', names: ['', ''], host: 0 };
-  const draw = () => {
-    $app.innerHTML = `
-      <header class="topbar"><div class="brand"><img src="/icon.svg" alt="" />Slate Coasters</div></header>
-      <h1 class="page-title">Set up the pot</h1>
-      <p class="page-sub">Set a starting balance and add everyone who's playing. Sums work here too, e.g. <span class="num">20 × 50 + 1000</span>.</p>
-
-      <label class="field">
-        <span class="field-label">Starting amount</span>
-        <input class="input num" id="start" inputmode="decimal" placeholder="e.g. 10,000" value="${esc(draft.start)}" />
-        <div class="hint" id="start-hint"></div>
-      </label>
-
-      <div class="section-label">People</div>
-      <div id="people">
-        ${draft.names.map((n, i) => `
-          <div class="person-row">
-            <input class="input" data-name="${i}" placeholder="Name" maxlength="24" value="${esc(n)}" />
-            <button class="host-pick" data-host="${i}" aria-pressed="${draft.host === i}">${draft.host === i ? 'Host' : 'Make host'}</button>
-            ${draft.names.length > 1 ? `<button class="icon-btn" data-remove="${i}" aria-label="Remove">${ICON.x}</button>` : ''}
-          </div>`).join('')}
+// ---- first-time setup
+function viewSetup() {
+  const d = S.setupDraft || (S.setupDraft = { start: '', names: ['', ''], host: 0, error: null });
+  shell(`
+    <h1 class="page-h">Open the shared pot</h1>
+    <p class="lead">Set the opening balance and add everyone who'll use it. You only do this once.</p>
+    ${errorSummary(d.error)}
+    <div class="panel panel-pad">
+      <div class="form-group">
+        <label class="label" for="start">Opening balance</label>
+        <span class="hint">You can enter a calculation, for example 20 × 500 + 2500.</span>
+        <div class="prefix-wrap"><span class="prefix">${esc(sym())}</span><input class="input amount-input num" id="start" inputmode="decimal" value="${esc(d.start)}" /></div>
+        <div class="calc-out" id="start-out"></div>
       </div>
-      ${draft.names.length < 8 ? '<button class="text-btn" id="add">Add another person</button>' : ''}
-      <p class="small-note">The host can pass hosting on, edit people and reset the pot.</p>
+      <fieldset class="form-group radios">
+        <legend class="label">People</legend>
+        <span class="hint">Choose who will be the host. The host can hand the role over, edit people and close the pot.</span>
+        ${d.names.map((n, i) => `
+          <div class="person-row">
+            <input class="input" data-name="${i}" maxlength="24" aria-label="Person ${i + 1} name" value="${esc(n)}" />
+            <label class="radio"><input type="radio" name="host" value="${i}" ${d.host === i ? 'checked' : ''}/> Host</label>
+            ${d.names.length > 1 ? `<button class="btn-link" data-remove="${i}" aria-label="Remove person ${i + 1}">Remove</button>` : ''}
+          </div>`).join('')}
+        ${d.names.length < 8 ? '<button class="btn-link" id="add">Add another person</button>' : ''}
+      </fieldset>
+    </div>
+    <div class="btn-row"><button class="btn btn-primary" id="create">Open the pot</button></div>`);
 
-      <div style="height:26px"></div>
-      <button class="btn btn-primary btn-block" id="create">Create pot</button>
-      <div class="hint err" id="err"></div>`;
-
-    const start = $app.querySelector('#start');
-    const hint = $app.querySelector('#start-hint');
-    const update = () => {
-      draft.start = start.value;
-      if (!start.value.trim()) { hint.textContent = ''; hint.className = 'hint'; return; }
-      try {
-        const m = toMinor(start.value);
-        hint.textContent = (isPlainNumber(start.value) ? '' : '= ') + money(m);
-        hint.className = 'hint ok';
-      } catch (e) { hint.textContent = e.message; hint.className = 'hint err'; }
-    };
-    start.addEventListener('input', update); update();
-    $app.querySelectorAll('[data-name]').forEach((el) => el.addEventListener('input', () => (draft.names[+el.dataset.name] = el.value)));
-    $app.querySelectorAll('[data-host]').forEach((el) => el.addEventListener('click', () => { draft.host = +el.dataset.host; draw(); }));
-    $app.querySelectorAll('[data-remove]').forEach((el) => el.addEventListener('click', () => {
-      const i = +el.dataset.remove; draft.names.splice(i, 1);
-      if (draft.host >= draft.names.length || draft.host === i) draft.host = 0; else if (draft.host > i) draft.host--;
-      draw();
-    }));
-    $app.querySelector('#add')?.addEventListener('click', () => { draft.names.push(''); draw(); $app.querySelector(`[data-name="${draft.names.length - 1}"]`).focus(); });
-    $app.querySelector('#create').addEventListener('click', async (e) => {
-      const err = $app.querySelector('#err');
-      const names = draft.names.map((n) => n.trim());
-      if (!draft.start.trim()) { err.textContent = 'Enter a starting amount'; return; }
-      if (names.some((n) => !n)) { err.textContent = 'Give everyone a name'; return; }
-      e.target.disabled = true;
-      try {
-        const data = await api('POST', { action: 'setup', start: draft.start, people: names, host: draft.host });
-        S.data = data;
-        render();
-        toast('Pot created');
-      } catch (ex) { err.textContent = ex.message; e.target.disabled = false; }
-    });
+  const start = $app.querySelector('#start');
+  const out = $app.querySelector('#start-out');
+  const update = () => {
+    d.start = start.value;
+    try { out.innerHTML = start.value.trim() && !isPlainNumber(start.value) ? `Comes to <b class="num">${m(toMinor(start.value))}</b>` : ''; }
+    catch { out.innerHTML = ''; }
   };
-  draw();
-}
-
-function renderWho() {
-  $app.innerHTML = `
-    <header class="topbar"><div class="brand"><img src="/icon.svg" alt="" />Slate Coasters</div></header>
-    <h1 class="page-title">Who's using this device?</h1>
-    <p class="page-sub">Activity is recorded under this name. You can change it later in settings.</p>
-    <div class="list">
-      ${people().map((p) => `
-        <button class="list-item" data-me="${p.id}">
-          ${avatar(p.id, 'lg')}
-          <span class="grow">${esc(p.name)}</span>
-          ${isHost(p.id) ? '<span class="badge">Host</span>' : ''}
-        </button>`).join('')}
-    </div>`;
-  $app.querySelectorAll('[data-me]').forEach((el) => el.addEventListener('click', () => {
-    S.me = el.dataset.me; localStorage.setItem('sc_me', S.me); render();
+  start.addEventListener('input', update); update();
+  $app.querySelectorAll('[data-name]').forEach((el) => el.addEventListener('input', () => (d.names[+el.dataset.name] = el.value)));
+  $app.querySelectorAll('input[name=host]').forEach((el) => el.addEventListener('change', () => (d.host = +el.value)));
+  $app.querySelectorAll('[data-remove]').forEach((el) => el.addEventListener('click', () => {
+    const i = +el.dataset.remove; d.names.splice(i, 1);
+    if (d.host === i) d.host = 0; else if (d.host > i) d.host--;
+    render();
   }));
+  on('#add', 'click', () => { d.names.push(''); render(); $app.querySelector(`[data-name="${d.names.length - 1}"]`)?.focus(); });
+  on('#create', 'click', async (e) => {
+    const names = d.names.map((n) => n.trim());
+    d.error = null;
+    if (!d.start.trim()) d.error = 'Enter an opening balance.';
+    else if (names.some((n) => !n)) d.error = 'Enter a name for each person, or remove the empty row.';
+    else { try { if (toMinor(d.start) < 0) d.error = "The opening balance can't be negative."; } catch (err) { d.error = `Check the opening balance: ${err.message.toLowerCase()}.`; } }
+    if (d.error) return render();
+    e.target.disabled = true; e.target.textContent = 'Opening…';
+    try {
+      S.data = await api('POST', { action: 'setup', start: toApiExpr(d.start), people: names, host: d.host });
+      S.setupDraft = null;
+      render();
+    } catch (err) { d.error = err.message; render(); }
+  });
 }
 
-function txIcon(tx) {
-  if (tx.kind === 'in' || tx.kind === 'out') return avatar(tx.by, 'sm');
-  if (tx.kind === 'host') return `<span class="tx-ic">${ICON.crown}</span>`;
-  return `<span class="tx-ic">${ICON.flag}</span>`;
-}
-function txTitle(tx) {
-  if (tx.note) return tx.note;
-  if (tx.kind === 'in') return 'Money in';
-  if (tx.kind === 'out') return 'Money out';
-  return tx.kind === 'host' ? 'Host changed' : 'Opening balance';
-}
-function txSub(tx) {
-  const who = esc(nameOf(tx.by));
-  const verb = { in: `Added by ${who}`, out: `Removed by ${who}`, host: `By ${who}`, start: 'Pot created' }[tx.kind] || who;
-  const sum = tx.expr && !isPlainNumber(tx.expr) && tx.kind !== 'start' ? ` · <span class="num">${esc(prettyExpr(tx.expr))}</span>` : '';
-  return `${verb} · ${time(tx.at)}${sum}`;
+// ---- who is this
+function viewWho() {
+  shell(`
+    <h1 class="page-h">Who's using this device?</h1>
+    <p class="lead">Payments made here are recorded under this name. You can change it later in Manage.</p>
+    <div class="panel panel-pad">
+      <fieldset class="radios">
+        <legend class="label" style="margin-bottom:6px">Choose your name</legend>
+        ${people().map((p, i) => `<label class="radio"><input type="radio" name="me" value="${p.id}" ${i === 0 ? 'checked' : ''}/> ${esc(p.name)}${p.id === hostId() ? ' (host)' : ''}</label>`).join('')}
+      </fieldset>
+    </div>
+    <div class="btn-row"><button class="btn btn-primary" id="save">Continue</button></div>`);
+  on('#save', 'click', () => {
+    S.me = $app.querySelector('input[name=me]:checked').value;
+    localStorage.setItem('sc_me', S.me);
+    go({ name: 'home' });
+  });
 }
 
-function renderHome() {
-  const d = S.data;
-  const { config, balance, tx } = d;
-  const net = balance - config.start;
+// ---- account home
+function txTitle(t) {
+  if (t.note) return t.note;
+  return { in: 'Paid in', out: 'Taken out', host: 'Host changed', start: 'Opening balance' }[t.kind];
+}
+function txLine(t) {
+  const who = esc(nameOf(t.by));
+  const verb = { in: `Paid in by ${who}`, out: `Taken out by ${who}`, host: `Changed by ${who}`, start: `Opened by ${who}` }[t.kind];
+  return `${verb} at ${fmtTime(t.at)}`;
+}
+
+function viewHome() {
+  const { config, balance, tx } = S.data;
   const totIn = tx.filter((t) => t.kind === 'in').reduce((a, t) => a + t.amount, 0);
   const totOut = tx.filter((t) => t.kind === 'out').reduce((a, t) => a - t.amount, 0);
-  const firstRender = S.shownBalance === null;
 
   const groups = [];
   for (const t of tx) {
     const label = dayLabel(t.at);
     let g = groups[groups.length - 1];
-    if (!g || g.label !== label) groups.push((g = { label, items: [], net: 0 }));
+    if (!g || g.label !== label) groups.push((g = { label, items: [] }));
     g.items.push(t);
-    if (t.kind === 'in' || t.kind === 'out') g.net += t.amount;
   }
 
-  const parts = moneyParts(balance);
-  $app.innerHTML = `
-    <header class="topbar">
-      <div class="brand"><img src="/icon.svg" alt="" />Slate Coasters</div>
-      <button id="me" aria-label="Settings">${avatar(S.me)}</button>
-    </header>
+  shell(`
+    ${S.data.persistent ? '' : '<div class="notice warn"><strong>Storage is not connected.</strong> Balances are only held in memory and will be lost. In Vercel, open Storage, create a Blob store and connect it to this project.</div>'}
+    ${S.failedSince ? `<div class="notice warn">There ${S.failedSince === 1 ? 'was 1 unsuccessful attempt' : `were ${S.failedSince} unsuccessful attempts`} to log on since the last successful log on.</div>` : ''}
 
-    ${d.persistent ? '' : '<div class="notice">Storage isn\'t connected, so balances live in memory and will be lost. In Vercel, go to Storage, create a Blob store and connect it to this project.</div>'}
-
-    <section class="account">
-      <div class="acct-top"><span>${esc(d.currency.name)}</span><span class="host">Host · ${esc(nameOf(config.host))}</span></div>
-      <div class="balance num ${parts.neg ? 'neg' : ''}" id="balance">
-        <span class="sym">${parts.neg ? '−' : ''}${sym()}</span><span id="bal-whole">${parts.whole}</span><span class="dec">.<span id="bal-dec">${parts.dec}</span></span>
+    <section class="account" aria-labelledby="acct-name">
+      <div class="acct-head">
+        <div>
+          <h1 class="acct-name" id="acct-name">Shared pot account</h1>
+          <p class="acct-sub">${esc(curName())}, hosted by ${esc(nameOf(config.host))}</p>
+        </div>
+        <div class="acct-bal">
+          <span class="lbl">Balance</span>
+          <span class="amt num ${balance < 0 ? 'neg' : ''}">${m(balance)}</span>
+        </div>
       </div>
-      <div class="acct-meta num">${net === 0 ? 'No change since the start'
-        : `<span class="${net > 0 ? 'up' : 'down'}">${money(net, { sign: true })}</span> since the start`}</div>
-      <div class="actions">
-        <button class="btn btn-primary" data-tx="in">${ICON.plus}Add</button>
-        <button class="btn btn-soft" data-tx="out">${ICON.minus}Remove</button>
+      <dl class="facts">
+        <div class="wide"><dt>Opening balance</dt><dd class="num">${m(config.start)}</dd></div>
+        <div><dt>Paid in</dt><dd class="num ${totIn ? 'in' : ''}">${m(totIn)}</dd></div>
+        <div><dt>Taken out</dt><dd class="num">${m(totOut)}</dd></div>
+      </dl>
+      <div class="acct-actions">
+        <button class="btn btn-primary" data-move="in">Pay in</button>
+        <button class="btn btn-secondary" data-move="out">Take out</button>
       </div>
     </section>
 
-    <div class="summary">
-      <div><div class="k">Opening</div><div class="v num">${money(config.start)}</div></div>
-      <div><div class="k">Money in</div><div class="v num">${money(totIn)}</div></div>
-      <div><div class="k">Money out</div><div class="v num">${money(totOut)}</div></div>
-    </div>
-
-    <section class="feed">
+    <h2 class="sec-h">Transactions</h2>
+    <div class="statement">
+      <div class="st-cols"><span>Description</span><span>Amount and balance</span></div>
       ${groups.length ? groups.map((g) => `
-        <div class="day"><span>${esc(g.label)}</span>${g.net ? `<span class="num">${money(g.net, { sign: true })}</span>` : ''}</div>
+        <div class="st-date"><span>${esc(g.label)}</span></div>
         ${g.items.map((t) => `
-          <button class="tx ${!firstRender && !S.seenTx.has(t.id) ? 'new-row' : ''}" data-id="${t.id}">
-            ${txIcon(t)}
-            <span class="tx-main">
-              <div class="tx-title">${esc(txTitle(t))}</div>
-              <div class="tx-sub">${txSub(t)}</div>
+          <button class="st-row" data-id="${t.id}">
+            <span class="st-desc">
+              <span class="t">${esc(txTitle(t))}</span>
+              <span class="s">${txLine(t)}</span>
             </span>
-            ${t.kind === 'host' ? '' : `<span class="tx-amt num ${t.kind === 'in' ? 'in' : ''}">${t.kind === 'start' ? money(t.amount) : money(t.amount, { sign: true })}<span class="bal">${money(t.balanceAfter)}</span></span>`}
-          </button>`).join('')}`).join('') : '<div class="empty">No activity yet.</div>'}
-    </section>
-  `;
-  tx.forEach((t) => S.seenTx.add(t.id));
+            ${t.kind === 'host' ? '' : `<span class="st-amt num">
+              <span class="a ${t.kind === 'in' ? 'in' : ''}">${t.kind === 'start' ? m(t.amount) : m(t.amount, { sign: true })}</span>
+              <span class="b">${m(t.balanceAfter)}</span>
+            </span>`}
+          </button>`).join('')}`).join('') : '<p class="empty">No transactions yet. Pay in or take out to get started.</p>'}
+    </div>`, { tab: 'home' });
 
-  $app.querySelector('#me').addEventListener('click', openSettings);
-  $app.querySelectorAll('[data-tx]').forEach((el) => el.addEventListener('click', () => openTxSheet(el.dataset.tx)));
-  $app.querySelectorAll('.tx[data-id]').forEach((el) => el.addEventListener('click', () => openDetail(el.dataset.id)));
-
-  animateBalance(balance);
+  $app.querySelectorAll('[data-move]').forEach((b) => b.addEventListener('click', () => go({ name: 'move', type: b.dataset.move, step: 'form', expr: '', note: '' })));
+  $app.querySelectorAll('.st-row').forEach((b) => b.addEventListener('click', () => go({ name: 'detail', id: b.dataset.id })));
 }
 
-function animateBalance(target) {
-  const from = S.shownBalance ?? target;
-  S.shownBalance = target;
-  if (from === target) return;
-  const whole = document.getElementById('bal-whole');
-  const dec = document.getElementById('bal-dec');
-  const t0 = performance.now(); const dur = 700;
-  const step = (now) => {
-    const p = Math.min(1, (now - t0) / dur);
-    const e = 1 - Math.pow(1 - p, 3);
-    const v = Math.round(from + (target - from) * e);
-    const parts = moneyParts(v);
-    whole.textContent = parts.whole; dec.textContent = parts.dec;
-    if (p < 1) requestAnimationFrame(step);
+// ---- pay in / take out: form → check → done
+function viewMove() {
+  const v = S.view;
+  const verb = v.type === 'in' ? 'Pay in' : 'Take out';
+  const past = v.type === 'in' ? 'paid in' : 'taken out';
+
+  if (v.step === 'done') {
+    shell(`
+      <div class="panel done">
+        <div class="seal">${TICK}</div>
+        <h1>${m(v.minor)} ${past}</h1>
+        <p>The new balance is <strong class="num">${m(v.newBalance)}</strong>.</p>
+      </div>
+      <div class="btn-row">
+        <button class="btn btn-primary" id="home">Back to account</button>
+        <button class="btn btn-secondary" id="again">${verb} again</button>
+      </div>`, { tab: null });
+    on('#home', 'click', () => go({ name: 'home' }));
+    on('#again', 'click', () => go({ name: 'move', type: v.type, step: 'form', expr: '', note: '' }));
+    return;
+  }
+
+  if (v.step === 'review') {
+    const after = S.data.balance + (v.type === 'in' ? v.minor : -v.minor);
+    shell(`
+      <button class="back" id="change">Back</button>
+      <h1 class="page-h">Check the details</h1>
+      <p class="lead">Make sure everything is right before you confirm.</p>
+      ${errorSummary(v.error)}
+      ${after < 0 ? '<div class="notice warn">This will take the pot below zero.</div>' : ''}
+      <div class="panel">
+        <dl class="details">
+          <div class="r"><dt>${verb}</dt><dd><span class="big num">${m(v.minor)}</span></dd></div>
+          ${!isPlainNumber(v.expr) ? `<div class="r"><dt>Calculation</dt><dd class="num">${esc(prettyExpr(v.expr))}</dd></div>` : ''}
+          <div class="r"><dt>Reference</dt><dd>${v.note ? esc(v.note) : 'None'}</dd></div>
+          <div class="r"><dt>Made by</dt><dd>${esc(nameOf(S.me))}</dd></div>
+          <div class="r"><dt>Balance now</dt><dd class="num">${m(S.data.balance)}</dd></div>
+          <div class="r"><dt>Balance after</dt><dd class="num">${m(after)}</dd></div>
+        </dl>
+      </div>
+      <div class="btn-row">
+        <button class="btn btn-primary" id="confirm">Confirm and ${verb.toLowerCase()}</button>
+        <button class="btn-link" id="cancel">Cancel</button>
+      </div>`);
+    on('#change', 'click', () => { v.step = 'form'; v.error = null; render(); });
+    on('#cancel', 'click', () => go({ name: 'home' }));
+    on('#confirm', 'click', async (e) => {
+      e.target.disabled = true; e.target.textContent = 'Please wait…';
+      try {
+        S.data = await act({ action: 'tx', type: v.type, expr: toApiExpr(v.expr), note: v.note });
+        Object.assign(v, { step: 'done', newBalance: S.data.balance, error: null });
+        history.replaceState({ n: Date.now() }, '');
+        render(); window.scrollTo(0, 0);
+      } catch (err) { v.error = err.message; render(); }
+    });
+    return;
+  }
+
+  // form
+  shell(`
+    <button class="back" id="cancel-top">Back to account</button>
+    <h1 class="page-h">${verb}</h1>
+    <p class="lead">${v.type === 'in' ? 'Add money to the shared pot.' : 'Take money out of the shared pot.'} Available balance: <strong class="num">${m(S.data.balance)}</strong>.</p>
+    ${errorSummary(v.error)}
+    <div class="panel panel-pad">
+      <div class="form-group ${v.error ? 'has-error' : ''}" id="amt-group">
+        <label class="label" for="amt">Amount</label>
+        <span class="hint">You can enter a calculation. Brackets, powers and percentages work too, for example (150 + 50) × 3.</span>
+        ${v.error ? `<span class="field-error">${esc(v.error)}</span>` : ''}
+        <div class="prefix-wrap"><span class="prefix">${esc(sym())}</span><input class="input amount-input num" id="amt" inputmode="decimal" autocomplete="off" value="${esc(v.expr)}" /></div>
+        <div class="opkeys" aria-label="Calculation keys">
+          ${['+', '−', '×', '÷', '(', ')', '%'].map((k) => `<button type="button" data-op="${k}" aria-label="Insert ${k}">${k}</button>`).join('')}
+        </div>
+        <div class="calc-out" id="out" aria-live="polite"></div>
+      </div>
+      <div class="form-group">
+        <label class="label" for="note">Reference <span style="font-weight:400;color:var(--ledger)">(optional)</span></label>
+        <span class="hint">For example, rent on the harbour or passing go.</span>
+        <input class="input short" id="note" maxlength="60" value="${esc(v.note)}" />
+      </div>
+    </div>
+    <div class="btn-row">
+      <button class="btn btn-primary" id="continue">Continue</button>
+      <button class="btn-link" id="cancel">Cancel</button>
+    </div>`);
+
+  const amt = $app.querySelector('#amt');
+  const out = $app.querySelector('#out');
+  const update = () => {
+    v.expr = amt.value;
+    if (!amt.value.trim() || isPlainNumber(amt.value)) { out.innerHTML = ''; return; }
+    try { out.innerHTML = `Comes to <b class="num">${m(toMinor(amt.value))}</b>`; } catch { out.innerHTML = ''; }
   };
-  requestAnimationFrame(step);
-}
+  amt.addEventListener('input', update); update();
+  amt.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
+  $app.querySelector('#note').addEventListener('input', (e) => (v.note = e.target.value));
+  $app.querySelectorAll('[data-op]').forEach((b) => b.addEventListener('mousedown', (e) => e.preventDefault()));
+  $app.querySelectorAll('[data-op]').forEach((b) => b.addEventListener('click', () => {
+    const k = b.dataset.op;
+    const s = amt.selectionStart ?? amt.value.length, e = amt.selectionEnd ?? amt.value.length;
+    amt.value = amt.value.slice(0, s) + k + amt.value.slice(e);
+    amt.focus(); amt.setSelectionRange(s + k.length, s + k.length);
+    update();
+  }));
+  setTimeout(() => amt.focus(), 30);
 
-// ---------------------------------------------------------------- sheets
-function openSheet(html, { onKey, onClose } = {}) {
-  closeSheet(true);
-  const scrim = document.createElement('div'); scrim.className = 'scrim';
-  const sheet = document.createElement('div'); sheet.className = 'sheet'; sheet.setAttribute('role', 'dialog');
-  sheet.innerHTML = `<div class="grabber"></div>${html}`;
-  $sheetRoot.append(scrim, sheet);
-  scrim.addEventListener('click', () => closeSheet());
-  sheet.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => closeSheet()));
-  // drag down to dismiss
-  let y0 = null, dy = 0;
-  sheet.addEventListener('touchstart', (e) => { if (sheet.scrollTop <= 0 && !e.target.closest('.keypad,input')) { y0 = e.touches[0].clientY; dy = 0; } }, { passive: true });
-  sheet.addEventListener('touchmove', (e) => {
-    if (y0 === null) return;
-    dy = Math.max(0, e.touches[0].clientY - y0);
-    sheet.style.transition = 'none'; sheet.style.transform = `translateY(${dy}px)`;
-  }, { passive: true });
-  sheet.addEventListener('touchend', () => {
-    if (y0 === null) return;
-    y0 = null; sheet.style.transition = 'transform .25s var(--ease)';
-    if (dy > 110) closeSheet(); else sheet.style.transform = '';
-  });
-  S.sheet = { scrim, sheet, onKey, onClose };
-  return sheet;
-}
-
-function closeSheet(instant = false) {
-  const s = S.sheet; if (!s) return;
-  S.sheet = null;
-  s.onClose?.();
-  if (instant) { s.scrim.remove(); s.sheet.remove(); return; }
-  s.sheet.style.transform = ''; s.sheet.style.transition = '';
-  s.scrim.classList.add('out'); s.sheet.classList.add('out');
-  setTimeout(() => { s.scrim.remove(); s.sheet.remove(); }, 240);
-}
-
-document.addEventListener('keydown', (e) => {
-  if (!S.sheet) return;
-  if (e.key === 'Escape') { closeSheet(); return; }
-  S.sheet.onKey?.(e);
-});
-
-// ---- add / remove money
-const BIN_OPS = ['+', '−', '×', '÷', '^'];
-function openTxSheet(type) {
-  const st = { type, expr: '', note: '', busy: false };
-  const KEYS = [
-    ['C', 'fn'], ['(', 'fn'], [')', 'fn'], ['÷', 'op'],
-    ['7'], ['8'], ['9'], ['×', 'op'],
-    ['4'], ['5'], ['6'], ['−', 'op'],
-    ['1'], ['2'], ['3'], ['+', 'op'],
-    ['.'], ['0'], ['⌫', 'fn'], ['^', 'op'],
-  ];
-  const sheet = openSheet(`
-    <div class="sheet-head">
-      <button class="icon-btn" data-close aria-label="Close">${ICON.close}</button>
-      <h3 id="title"></h3>
-      <span></span>
-    </div>
-    <div class="segmented" id="seg">
-      <span class="thumb"></span>
-      <button data-type="in">Add</button>
-      <button data-type="out">Remove</button>
-    </div>
-    <div class="display">
-      <div class="expr num" id="expr"></div>
-      <div class="result num" id="result"></div>
-      <div class="after num" id="after"></div>
-    </div>
-    <input class="input note-input" id="note" maxlength="60" placeholder="What's it for? (optional)" />
-    <div class="keypad">
-      ${KEYS.map(([k, cls]) => `<button class="key ${cls || ''}" data-k="${k}" aria-label="${k}">${k}</button>`).join('')}
-    </div>
-    <button class="btn btn-primary btn-block" id="confirm"></button>
-  `, {
-    onKey: (e) => {
-      if (document.activeElement?.id === 'note') { if (e.key === 'Enter') submit(); return; }
-      const map = { '*': '×', 'x': '×', 'X': '×', '/': '÷', '-': '−', 'Backspace': '⌫', 'Delete': 'C', '%': '%', ',': '' };
-      let k = e.key in map ? map[e.key] : e.key;
-      if (e.key === 'Enter' || e.key === '=') { e.preventDefault(); submit(); return; }
-      if (!/^[0-9.+−×÷^()%⌫C]$/.test(k)) return;
-      e.preventDefault();
-      press(k);
-      const btn = sheet.querySelector(`[data-k="${CSS.escape(k)}"]`);
-      if (btn) { btn.classList.add('pressed'); setTimeout(() => btn.classList.remove('pressed'), 110); }
-    },
-  });
-
-  const $expr = sheet.querySelector('#expr');
-  const $result = sheet.querySelector('#result');
-  const $after = sheet.querySelector('#after');
-  const $confirm = sheet.querySelector('#confirm');
-  const $note = sheet.querySelector('#note');
-  let lastGood = 0;
-
-  function press(k) {
-    haptic(5);
-    let e = st.expr;
-    const last = e.slice(-1);
-    if (k === 'C') e = '';
-    else if (k === '⌫') e = e.slice(0, -1);
-    else if (BIN_OPS.includes(k)) {
-      if (!e) { if (k === '−') e = '−'; }
-      else if (BIN_OPS.includes(last)) {
-        if (k === '−' && last !== '−') e += k; // allow 5 × −2
-        else if (e.length > 1) e = e.slice(0, -1).replace(/[+−×÷^]$/, '') + k;
-      } else if (last === '(' ) { if (k === '−') e += k; }
-      else e += k;
-    } else if (k === '.') {
-      const cur = e.split(/[^0-9.]/).pop();
-      if (!cur.includes('.')) e += cur ? '.' : '0.';
-    } else if (k === '%') {
-      if (/[0-9)]$/.test(e)) e += k;
-    } else e += k;
-    if (e.length > 120) return;
-    st.expr = e;
-    draw();
-  }
-
-  function compute() {
-    if (!st.expr) return { minor: 0, empty: true };
-    try { return { minor: toMinor(st.expr) }; } catch (err) { return { error: err.message }; }
-  }
-
-  function draw() {
-    const seg = sheet.querySelector('#seg');
-    seg.classList.toggle('right', st.type === 'out');
-    seg.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.type === st.type));
-    sheet.querySelector('#title').textContent = st.type === 'in' ? 'Add money' : 'Remove money';
-
-    const showExpr = st.expr && !isPlainNumber(st.expr);
-    $expr.innerHTML = showExpr ? esc(prettyExpr(st.expr)) + '<span class="caret"></span>' : '';
-    $expr.scrollLeft = $expr.scrollWidth;
-
-    const r = compute();
-    const bal = S.data.balance;
-    let ok = false;
-    $after.className = 'after num';
-    if (r.empty) {
-      $result.innerHTML = `${money(0)}`; $result.className = 'result num dim'; $after.textContent = 'Type an amount or a sum';
-    } else if (r.error) {
-      $result.innerHTML = money(lastGood); $result.className = 'result num dim';
-      const benign = /Incomplete|Missing \)/.test(r.error);
-      $after.textContent = benign ? 'Keep going…' : r.error;
-      if (!benign) $after.classList.add('err');
-    } else {
-      lastGood = r.minor;
-      $result.innerHTML = money(r.minor);
-      $result.className = 'result num' + (r.minor <= 0 ? ' dim' : '');
-      if (r.minor <= 0) { $after.textContent = 'Amount must be more than zero'; $after.classList.add('err'); }
-      else {
-        ok = true;
-        const nb = bal + (st.type === 'in' ? r.minor : -r.minor);
-        $after.textContent = `New balance ${money(nb).replace(/&amp;/g, '&')}`;
-        if (nb < 0) $after.classList.add('err');
-      }
+  function submit() {
+    v.error = null;
+    if (!v.expr.trim()) v.error = `Enter an amount to ${verb.toLowerCase()}.`;
+    else {
+      try {
+        v.minor = toMinor(v.expr);
+        if (v.minor <= 0) v.error = 'The amount must be more than zero.';
+      } catch (err) { v.error = `Check the amount: ${err.message.toLowerCase()}.`; }
     }
-    $confirm.disabled = !ok || st.busy;
-    $confirm.innerHTML = st.busy ? '<span class="spinner"></span>'
-      : ok ? `${st.type === 'in' ? 'Add' : 'Remove'} ${money(r.minor)}` : (st.type === 'in' ? 'Add money' : 'Remove money');
+    if (v.error) { render(); $app.querySelector('#amt')?.focus(); return; }
+    v.step = 'review'; render(); window.scrollTo(0, 0);
   }
-
-  async function submit() {
-    const r = compute();
-    if (st.busy || r.error || r.empty || r.minor <= 0) return;
-    st.busy = true; draw();
-    try {
-      await act({ action: 'tx', type: st.type, expr: st.expr.replace(/−/g, '-').replace(/×/g, '*').replace(/÷/g, '/'), note: $note.value });
-      haptic(15);
-      closeSheet();
-      toast(`${st.type === 'in' ? 'Added' : 'Removed'} ${money(r.minor).replace(/&amp;/g, '&')}`);
-    } catch (err) {
-      st.busy = false; draw(); toast(err.message, true);
-    }
-  }
-
-  sheet.querySelectorAll('[data-k]').forEach((b) => b.addEventListener('click', () => press(b.dataset.k)));
-  sheet.querySelectorAll('[data-type]').forEach((b) => b.addEventListener('click', () => { st.type = b.dataset.type; haptic(5); draw(); }));
-  $confirm.addEventListener('click', submit);
-  draw();
+  on('#continue', 'click', submit);
+  on('#cancel', 'click', () => go({ name: 'home' }));
+  on('#cancel-top', 'click', () => go({ name: 'home' }));
 }
 
-// ---- transaction detail
-function openDetail(id) {
-  const t = S.data.tx.find((x) => x.id === id); if (!t) return;
-  const when = new Date(t.at).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-  const kind = { in: 'Money in', out: 'Money out', start: 'Opening balance', host: 'Host changed' }[t.kind];
-  openSheet(`
-    <div class="sheet-head">
-      <button class="icon-btn" data-close aria-label="Close">${ICON.close}</button>
-      <span></span><span></span>
-    </div>
-    <div class="detail-hero">
-      ${txIcon(t)}
-      ${t.kind === 'host' ? `<div class="amt" style="font-size:26px">${esc(t.note)}</div>`
-        : `<div class="amt num ${t.kind === 'in' ? 'in' : ''}">${t.kind === 'start' ? money(t.amount) : money(t.amount, { sign: true })}</div>
-           <div class="what">${esc(t.note || kind)}</div>`}
-    </div>
-    <div class="rows">
-      <div class="row"><span class="k">Type</span><span class="v">${kind}</span></div>
-      ${t.expr && !isPlainNumber(t.expr) ? `<div class="row"><span class="k">Calculation</span><span class="v num">${esc(prettyExpr(t.expr))}</span></div>` : ''}
-      <div class="row"><span class="k">By</span><span class="v">${esc(nameOf(t.by))}</span></div>
-      <div class="row"><span class="k">When</span><span class="v">${esc(when)}</span></div>
-      <div class="row"><span class="k">Balance after</span><span class="v num">${money(t.balanceAfter)}</span></div>
-    </div>
-  `);
+// ---- transaction details
+function viewDetail() {
+  const t = S.data.tx.find((x) => x.id === S.view.id);
+  if (!t) return go({ name: 'home' });
+  const type = { in: 'Pay in', out: 'Take out', start: 'Opening balance', host: 'Host change' }[t.kind];
+  shell(`
+    <button class="back" id="back">Back to account</button>
+    <h1 class="page-h">${esc(txTitle(t))}</h1>
+    <p class="lead">${esc(fmtDateTime(t.at))}</p>
+    <div class="panel">
+      <dl class="details">
+        ${t.kind === 'host' ? '' : `<div class="r"><dt>Amount</dt><dd><span class="big num">${t.kind === 'start' ? m(t.amount) : m(t.amount, { sign: true })}</span></dd></div>`}
+        <div class="r"><dt>Type</dt><dd>${type}</dd></div>
+        ${t.expr && !isPlainNumber(t.expr) ? `<div class="r"><dt>Calculation</dt><dd class="num">${esc(prettyExpr(t.expr))}</dd></div>` : ''}
+        ${t.note && t.kind !== 'start' ? `<div class="r"><dt>Reference</dt><dd>${esc(t.note)}</dd></div>` : ''}
+        <div class="r"><dt>Made by</dt><dd>${esc(nameOf(t.by))}</dd></div>
+        ${t.kind === 'host' ? '' : `<div class="r"><dt>Balance after</dt><dd class="num">${m(t.balanceAfter)}</dd></div>`}
+        <div class="r"><dt>Transaction reference</dt><dd class="num">${esc(t.id.toUpperCase())}</dd></div>
+      </dl>
+    </div>`);
+  on('#back', 'click', () => history.back());
 }
 
-// ---- settings
-function openSettings() {
-  const me = S.me; const host = S.data.config.host; const amHost = me === host;
-  const sheet = openSheet(`
-    <div class="sheet-head">
-      <button class="icon-btn" data-close aria-label="Close">${ICON.close}</button>
-      <h3>Settings</h3><span></span>
+// ---- manage
+function viewManage() {
+  const host = hostId();
+  const v = S.view;
+  shell(`
+    <h1 class="page-h">Manage</h1>
+    <p class="lead">Settings for this device and the shared pot.</p>
+    ${v.msg ? `<div class="notice">${esc(v.msg)}</div>` : ''}
+    ${errorSummary(v.error)}
+
+    <h2 class="sec-h">This device</h2>
+    <div class="panel panel-pad">
+      <fieldset class="radios">
+        <legend class="label" style="margin-bottom:6px">Payments from this device are made by</legend>
+        ${people().map((p) => `<label class="radio"><input type="radio" name="me" value="${p.id}" ${p.id === S.me ? 'checked' : ''}/> ${esc(p.name)}</label>`).join('')}
+      </fieldset>
+      <div class="btn-row" style="margin-top:14px"><button class="btn btn-secondary" id="save-me">Save</button></div>
     </div>
 
-    <div class="section-label" style="margin-top:8px">You are</div>
-    <div class="list">
-      ${people().map((p) => `
-        <button class="list-item" data-me="${p.id}">
-          ${avatar(p.id)}<span class="grow">${esc(p.name)}</span>
-          <span class="radio ${p.id === me ? 'on' : ''}"></span>
-        </button>`).join('')}
+    <h2 class="sec-h">Host</h2>
+    <div class="panel panel-pad">
+      <p style="margin:0 0 4px"><strong>${esc(nameOf(host))}</strong> is the host.</p>
+      ${iAmHost() && people().length > 1 ? `
+        <p class="hint" style="margin-top:10px">Hand the host role to someone else. You'll lose access to host settings.</p>
+        <fieldset class="radios">
+          <legend class="vh" style="position:absolute;left:-9999px">New host</legend>
+          ${people().filter((p) => p.id !== host).map((p, i) => `<label class="radio"><input type="radio" name="newhost" value="${p.id}" ${i === 0 ? 'checked' : ''}/> ${esc(p.name)}</label>`).join('')}
+        </fieldset>
+        <div class="btn-row" style="margin-top:14px"><button class="btn btn-secondary" id="transfer">Make them host</button></div>`
+      : `<p class="hint" style="margin:0">${iAmHost() ? 'Add another person to hand the role over.' : 'Only the host can hand the role over, edit people or close the pot.'}</p>`}
     </div>
 
-    <div class="section-label">Host</div>
-    <div class="list">
-      ${people().map((p) => `
-        <button class="list-item" data-host="${p.id}" ${amHost && p.id !== host ? '' : 'disabled'}>
-          ${avatar(p.id)}<span class="grow">${esc(p.name)}</span>
-          ${p.id === host ? '<span class="badge">Host</span>' : amHost ? '<span class="meta">Make host</span>' : ''}
-        </button>`).join('')}
-    </div>
-    <p class="small-note">${amHost ? 'Tap someone to hand hosting over to them.' : `Only ${esc(nameOf(host))} can hand over hosting.`}</p>
-
-    ${amHost ? `
-      <div class="section-label">Host tools</div>
-      <div class="list">
-        <button class="list-item" id="edit-people"><span class="grow">Edit people</span><span class="meta">${people().length} people</span></button>
-        <button class="list-item" id="reset"><span class="grow">Reset the pot</span><span class="meta danger">Erase everything</span></button>
+    ${iAmHost() ? `
+      <h2 class="sec-h">People</h2>
+      <div class="panel panel-pad">
+        <p style="margin:0 0 4px">${people().map((p) => esc(p.name)).join(', ')}</p>
+        <div class="btn-row" style="margin-top:14px"><button class="btn btn-secondary" id="people">Edit people</button></div>
       </div>` : ''}
 
-    <div style="height:18px"></div>
-    <button class="btn btn-soft btn-block" id="lock">Lock</button>
-  `);
-  sheet.querySelectorAll('[data-me]').forEach((b) => b.addEventListener('click', () => {
-    S.me = b.dataset.me; localStorage.setItem('sc_me', S.me); closeSheet(); render();
-  }));
-  sheet.querySelectorAll('[data-host]:not([disabled])').forEach((b) => b.addEventListener('click', async () => {
-    const to = b.dataset.host;
-    if (!confirm(`Make ${nameOf(to)} the host?`)) return;
-    try { await act({ action: 'host', host: to }); closeSheet(); toast(`${nameOf(to)} is now the host`); }
-    catch (e) { toast(e.message, true); }
-  }));
-  sheet.querySelector('#edit-people')?.addEventListener('click', openPeopleEditor);
-  sheet.querySelector('#reset')?.addEventListener('click', openReset);
-  sheet.querySelector('#lock').addEventListener('click', lock);
-}
-
-function openPeopleEditor() {
-  const list = people().map((p) => ({ ...p }));
-  const host = S.data.config.host;
-  const draw = () => {
-    const sheet = openSheet(`
-      <div class="sheet-head">
-        <button class="icon-btn" data-close aria-label="Close">${ICON.close}</button>
-        <h3>Edit people</h3><span></span>
-      </div>
-      ${list.map((p, i) => `
-        <div class="person-row">
-          <input class="input" data-i="${i}" maxlength="24" placeholder="Name" value="${esc(p.name)}" />
-          ${p.id === host ? '<span class="badge" style="margin:0 8px">Host</span>' : `<button class="icon-btn" data-rm="${i}" aria-label="Remove">${ICON.x}</button>`}
-        </div>`).join('')}
-      ${list.length < 8 ? '<button class="text-btn" id="add">Add another person</button>' : ''}
-      <div style="height:18px"></div>
-      <button class="btn btn-primary btn-block" id="save">Save</button>
-    `);
-    sheet.querySelectorAll('[data-i]').forEach((el) => el.addEventListener('input', () => (list[+el.dataset.i].name = el.value)));
-    sheet.querySelectorAll('[data-rm]').forEach((el) => el.addEventListener('click', () => { list.splice(+el.dataset.rm, 1); draw(); }));
-    sheet.querySelector('#add')?.addEventListener('click', () => { list.push({ id: null, name: '' }); draw(); sheet.querySelector(`[data-i="${list.length - 1}"]`)?.focus(); });
-    sheet.querySelector('#save').addEventListener('click', async () => {
-      if (list.some((p) => !p.name.trim())) { toast('Give everyone a name', true); return; }
-      try { await act({ action: 'people', people: list }); closeSheet(); toast('Saved'); }
-      catch (e) { toast(e.message, true); }
-    });
-  };
-  draw();
-}
-
-function openReset() {
-  const sheet = openSheet(`
-    <div class="sheet-head">
-      <button class="icon-btn" data-close aria-label="Close">${ICON.close}</button>
-      <h3>Reset the pot</h3><span></span>
+    <h2 class="sec-h">Security</h2>
+    <div class="panel panel-pad">
+      <p style="margin:0">To change the password, update <strong>APP_PASSWORD</strong> in Vercel and redeploy.</p>
+      ${iAmHost() ? `
+        <p class="hint" style="margin-top:12px">If a device is lost or someone shouldn't have access, log off everywhere. Everyone will need the password again.</p>
+        <div class="btn-row" style="margin-top:6px"><button class="btn btn-secondary" id="logoff-all">Log off all devices</button></div>` : ''}
     </div>
-    <p style="color:var(--muted);margin:4px 2px 18px">This wipes the balance, the people and the whole activity log, then takes you back to setup. It can't be undone.</p>
-    <label class="field"><span class="field-label">Type RESET to confirm</span>
-      <input class="input" id="confirm-text" autocomplete="off" autocapitalize="characters" /></label>
-    <button class="btn btn-danger btn-block" id="do-reset" disabled>Reset everything</button>
-  `);
-  const input = sheet.querySelector('#confirm-text');
-  const btn = sheet.querySelector('#do-reset');
-  input.addEventListener('input', () => (btn.disabled = input.value.trim().toUpperCase() !== 'RESET'));
-  btn.addEventListener('click', async () => {
-    try {
-      const data = await api('POST', { action: 'reset', confirm: 'RESET', by: S.me });
-      S.shownBalance = null; S.seenTx.clear();
-      closeSheet(); setData(data); toast('Pot reset');
-    } catch (e) { toast(e.message, true); }
+
+    ${iAmHost() ? `
+      <h2 class="sec-h">Close the pot</h2>
+      <div class="panel panel-pad">
+        <p style="margin:0">Deletes the balance, people and every transaction, then starts again from setup.</p>
+        <div class="btn-row" style="margin-top:14px"><button class="btn btn-warning" id="reset">Close the pot</button></div>
+      </div>` : ''}`, { tab: 'manage' });
+
+  on('#save-me', 'click', () => {
+    S.me = $app.querySelector('input[name=me]:checked').value;
+    localStorage.setItem('sc_me', S.me);
+    S.view = { name: 'manage', msg: `Saved. Payments from this device are made by ${nameOf(S.me)}.` }; render();
+  });
+  on('#transfer', 'click', async (e) => {
+    const to = $app.querySelector('input[name=newhost]:checked')?.value;
+    if (!to || !confirm(`Make ${nameOf(to)} the host?`)) return;
+    e.target.disabled = true;
+    try { S.data = await act({ action: 'host', host: to }); S.view = { name: 'manage', msg: `${nameOf(to)} is now the host.` }; }
+    catch (err) { S.view = { name: 'manage', error: err.message }; }
+    render();
+  });
+  on('#people', 'click', () => go({ name: 'people' }));
+  on('#logoff-all', 'click', async (e) => {
+    if (!confirm('Log off all devices, including this one?')) return;
+    e.target.disabled = true;
+    try { await act({ action: 'logoffAll' }); logOff('All devices have been logged off. Log on again to continue.'); }
+    catch (err) { S.view = { name: 'manage', error: err.message }; render(); }
+  });
+  on('#reset', 'click', () => go({ name: 'reset' }));
+}
+
+function viewPeople() {
+  const v = S.view;
+  v.list ||= people().map((p) => ({ ...p }));
+  shell(`
+    <button class="back" id="back">Back to manage</button>
+    <h1 class="page-h">Edit people</h1>
+    <p class="lead">Rename, add or remove people. Their past transactions stay in the statement.</p>
+    ${errorSummary(v.error)}
+    <div class="panel panel-pad">
+      ${v.list.map((p, i) => `
+        <div class="person-row">
+          <input class="input" data-i="${i}" maxlength="24" aria-label="Person ${i + 1} name" value="${esc(p.name)}" />
+          ${p.id === hostId() ? '<span class="tag">Host</span>' : `<button class="btn-link" data-rm="${i}">Remove</button>`}
+        </div>`).join('')}
+      ${v.list.length < 8 ? '<button class="btn-link" id="add">Add another person</button>' : ''}
+    </div>
+    <div class="btn-row"><button class="btn btn-primary" id="save">Save changes</button><button class="btn-link" id="cancel">Cancel</button></div>`);
+  $app.querySelectorAll('[data-i]').forEach((el) => el.addEventListener('input', () => (v.list[+el.dataset.i].name = el.value)));
+  $app.querySelectorAll('[data-rm]').forEach((el) => el.addEventListener('click', () => { v.list.splice(+el.dataset.rm, 1); render(); }));
+  on('#add', 'click', () => { v.list.push({ id: null, name: '' }); render(); $app.querySelector(`[data-i="${v.list.length - 1}"]`)?.focus(); });
+  on('#back', 'click', () => go({ name: 'manage' }));
+  on('#cancel', 'click', () => go({ name: 'manage' }));
+  on('#save', 'click', async (e) => {
+    if (v.list.some((p) => !p.name.trim())) { v.error = 'Enter a name for each person, or remove the empty row.'; return render(); }
+    e.target.disabled = true;
+    try { S.data = await act({ action: 'people', people: v.list }); S.view = { name: 'manage', msg: 'People saved.' }; render(); }
+    catch (err) { v.error = err.message; render(); }
   });
 }
 
-// ---------------------------------------------------------------- lifecycle
+function viewReset() {
+  const v = S.view;
+  shell(`
+    <button class="back" id="back">Back to manage</button>
+    <h1 class="page-h">Close the pot</h1>
+    <p class="lead">This permanently deletes the balance of <strong class="num">${m(S.data.balance)}</strong>, everyone's names and all ${S.data.tx.length} transactions. It can't be undone.</p>
+    ${errorSummary(v.error)}
+    <div class="panel panel-pad">
+      <div class="form-group">
+        <label class="label" for="confirm-text">Type CLOSE to confirm</label>
+        <input class="input short" id="confirm-text" autocomplete="off" autocapitalize="characters" spellcheck="false" />
+      </div>
+    </div>
+    <div class="btn-row"><button class="btn btn-warning" id="do" disabled>Close the pot</button><button class="btn-link" id="cancel">Cancel</button></div>`);
+  const input = $app.querySelector('#confirm-text');
+  const btn = $app.querySelector('#do');
+  input.addEventListener('input', () => (btn.disabled = input.value.trim().toUpperCase() !== 'CLOSE'));
+  on('#back', 'click', () => go({ name: 'manage' }));
+  on('#cancel', 'click', () => go({ name: 'manage' }));
+  btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    try { S.data = await act({ action: 'reset', confirm: 'RESET' }); S.view = { name: 'home' }; render(); }
+    catch (err) { v.error = err.message; render(); }
+  });
+}
+
+// ------------------------------------------------------------------ inactivity
+function showTimeoutWarning() {
+  if ($overlay.innerHTML) return;
+  $overlay.innerHTML = `
+    <div class="overlay" role="alertdialog" aria-modal="true" aria-labelledby="to-h">
+      <div class="dialog"><div class="dialog-top"></div><div class="dialog-body">
+        <h2 id="to-h">Are you still there?</h2>
+        <p>For your security, you'll be logged off in <strong id="to-s">60</strong> seconds.</p>
+        <div class="btn-row" style="margin-top:18px">
+          <button class="btn btn-primary" id="stay">Stay logged on</button>
+          <button class="btn-link" id="leave">Log off</button>
+        </div>
+      </div></div>
+    </div>`;
+  $overlay.querySelector('#stay').focus();
+  $overlay.querySelector('#stay').addEventListener('click', () => { S.lastActivity = Date.now(); $overlay.innerHTML = ''; refresh({ rerender: false }); });
+  $overlay.querySelector('#leave').addEventListener('click', () => logOff('You have logged off.'));
+}
+
+['pointerdown', 'keydown', 'scroll', 'touchstart'].forEach((ev) =>
+  window.addEventListener(ev, () => { if (!$overlay.innerHTML) S.lastActivity = Date.now(); }, { passive: true }));
+
+setInterval(() => {
+  if (!S.token) return;
+  const idle = Date.now() - S.lastActivity;
+  if (idle >= IDLE_LOGOFF) return logOff('For your security, you were logged off after 10 minutes without activity.');
+  if (idle >= IDLE_WARN) {
+    showTimeoutWarning();
+    const s = $overlay.querySelector('#to-s');
+    if (s) s.textContent = Math.max(0, Math.ceil((IDLE_LOGOFF - idle) / 1000));
+  }
+}, 1000);
+
+// keep the statement current while someone else uses it
+setInterval(() => {
+  if (!document.hidden && S.token && S.data?.configured && S.view.name === 'home' && !$overlay.innerHTML) refresh();
+}, 10000);
+
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { S.hiddenAt = Date.now(); return; }
-  if (S.token && S.hiddenAt && Date.now() - S.hiddenAt > LOCK_AFTER_HIDDEN_MS) { lock(); return; }
-  refresh();
+  if (S.token && S.hiddenAt && Date.now() - S.hiddenAt > HIDDEN_LOGOFF) logOff('For your security, you were logged off while the app was in the background.');
+  else if (S.token && S.view.name === 'home') refresh();
 });
-setInterval(() => { if (!document.hidden && S.data?.configured) refresh(); }, 8000);
 
+history.replaceState({ n: 0 }, '');
 render();
