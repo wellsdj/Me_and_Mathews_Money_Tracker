@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { readJson, send } from '../lib/http.js';
-import { attemptLogin, configuredPassword, issueToken, MIN_PASSWORD_LENGTH } from '../lib/auth.js';
+import { attemptLogin, configuredPassword, issueToken, MIN_PASSWORD_LENGTH, isOwnerName, ownerPassword } from '../lib/auth.js';
 import * as store from '../lib/store.js';
 
 const MAX_PEOPLE = 8;
@@ -33,7 +33,8 @@ export default async function handler(req, res) {
     if (!name) return send(res, 400, { error: 'Enter your name.' });
     if (!/^[\p{L}\p{N}][\p{L}\p{N} .'\-]*$/u.test(name)) return send(res, 400, { error: 'Names can only use letters, numbers, spaces, apostrophes and hyphens.' });
 
-    const r = await attemptLogin(req, body.password, name.toLowerCase());
+    const expected = isOwnerName(name) && ownerPassword() ? ownerPassword() : pw;
+    const r = await attemptLogin(req, body.password, name.toLowerCase(), expected);
     if (!r.ok) {
       await new Promise((ok) => setTimeout(ok, 700 + Math.random() * 400)); // slow down guessing
       if (r.status === 429) {

@@ -26,7 +26,7 @@ If the Blob store isn't connected, the app shows a yellow warning, because balan
 - **Chart:** the balance history can show all time, this year, this month or this week. Hover (or touch) to see the balance at any point and the payment that changed it; drag across the chart to zoom in.
 - **Pay in and take out:** enter an amount (sums like `(150 + 50) × 3` work and follow BODMAS), check the details, then confirm.
 - **Statement:** every transaction is listed by day with who made it, the time and the balance afterwards. Tap one for full details.
-- **Host:** only the host can hand the role over, rename or remove people, log off all devices or close the pot.
+- **Wells only:** changing the host, renaming or removing people, logging off all devices and closing the pot can only be done by the person named Wells (`OWNER_NAME` changes this). Everyone else doesn't see these options, and the server refuses them. Set `OWNER_PASSWORD` to make logging on as Wells need its own password.
 
 ## Security
 

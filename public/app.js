@@ -39,7 +39,7 @@ const people = () => S.data?.config?.people ?? [];
 const person = (id) => people().find((p) => p.id === id);
 const nameOf = (id) => person(id)?.name ?? 'Someone';
 const hostId = () => S.data?.config?.host;
-const iAmHost = () => S.me && S.me === hostId();
+const iAmOwner = () => Boolean(S.data?.owner); // only the owner (Wells) can change settings
 
 const initialsOf = (n) => (n || '?').trim().split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
 // small round picture (or initials) for a person
@@ -165,7 +165,7 @@ function sidebar(tab) {
           </div>
           <p class="welcome">${greeting()},</p>
           <p class="pname">${esc(nameOf(S.me))}</p>
-          <span class="pill ${iAmHost() ? '' : 'player'}">${iAmHost() ? 'Host' : 'Player'}</span>
+          <span class="pill ${(S.me === hostId()) ? '' : 'player'}">${(S.me === hostId()) ? 'Host' : 'Player'}</span>
           <p class="ring-note">${pays.length ? `You made ${share}% of payments` : 'No payments yet'}</p>
           <div class="quick">
             <button data-quick="in" aria-label="Pay in" title="Pay in">${ICON.plus}</button>
@@ -885,17 +885,17 @@ function viewManage() {
     <h2 class="sec-h">Host</h2>
     <div class="panel panel-pad">
       <p style="margin:0 0 4px"><strong>${esc(nameOf(host))}</strong> is the host.</p>
-      ${iAmHost() && people().length > 1 ? `
-        <p class="hint" style="margin-top:10px">Hand the host role to someone else. You'll lose access to host settings.</p>
+      ${iAmOwner() && people().length > 1 ? `
+        <p class="hint" style="margin-top:10px">Hand the host role to someone else.</p>
         <fieldset class="radios">
           <legend class="vh" style="position:absolute;left:-9999px">New host</legend>
           ${people().filter((p) => p.id !== host).map((p, i) => `<label class="radio"><input type="radio" name="newhost" value="${p.id}" ${i === 0 ? 'checked' : ''}/> ${esc(p.name)}</label>`).join('')}
         </fieldset>
         <div class="btn-row" style="margin-top:14px"><button class="btn btn-secondary" id="transfer">Make them host</button></div>`
-      : `<p class="hint" style="margin:0">${iAmHost() ? 'Add another person to hand the role over.' : 'Only the host can hand the role over, edit people or close the pot.'}</p>`}
+      : ''}
     </div>
 
-    ${iAmHost() ? `
+    ${iAmOwner() ? `
       <h2 class="sec-h">People</h2>
       <div class="panel panel-pad">
         <p style="margin:0 0 4px">${people().map((p) => esc(p.name)).join(', ')}</p>
@@ -905,12 +905,12 @@ function viewManage() {
     <h2 class="sec-h">Security</h2>
     <div class="panel panel-pad">
       <p style="margin:0">To change the password, update <strong>APP_PASSWORD</strong> in Vercel and redeploy.</p>
-      ${iAmHost() ? `
+      ${iAmOwner() ? `
         <p class="hint" style="margin-top:12px">If a device is lost or someone shouldn't have access, log off everywhere. Everyone will need the password again.</p>
         <div class="btn-row" style="margin-top:6px"><button class="btn btn-secondary" id="logoff-all">Log off all devices</button></div>` : ''}
     </div>
 
-    ${iAmHost() ? `
+    ${iAmOwner() ? `
       <h2 class="sec-h">Close the pot</h2>
       <div class="panel panel-pad">
         <p style="margin:0">Deletes the balance, people and every transaction, then starts again from setup.</p>

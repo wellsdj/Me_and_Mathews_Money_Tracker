@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { readJson, send } from '../lib/http.js';
-import { session, renew, rotateSecret, issueToken } from '../lib/auth.js';
+import { session, renew, rotateSecret, issueToken, isOwnerName } from '../lib/auth.js';
 import * as store from '../lib/store.js';
 import { toMinor, CalcError } from '../public/calc.js';
 
@@ -18,7 +18,8 @@ function currency() {
 async function state(sess) {
   const { config, balance, tx } = await store.load();
   const me = config && sess?.pid && config.people.some((p) => p.id === sess.pid) ? sess.pid : null;
-  return { configured: Boolean(config), config, balance, tx, me, currency: currency(), persistent: store.persistent };
+  const owner = Boolean(me) && isOwnerName(config.people.find((p) => p.id === me).name);
+  return { configured: Boolean(config), config, balance, tx, me, owner, currency: currency(), persistent: store.persistent };
 }
 
 function personIn(config, pid) {
@@ -88,7 +89,7 @@ export default async function handler(req, res) {
       const host = personIn(config, body.host);
       if (!host) return send(res, 400, { error: 'Unknown person' });
       if (config.host === host.id) return send(res, 200, await state(sess));
-      if (config.host !== by.id) return send(res, 403, { error: 'Only the current host can hand over hosting' });
+      if (!isOwnerName(by.name)) return send(res, 403, { error: 'Only Wells can change the host' });
       await store.updateConfig((c) => ({ ...c, host: host.id }));
       await store.apply(0, { id: id(), kind: 'host', amount: 0, note: `${host.name} is now the host`, target: host.id, by: by.id, at: now });
       return send(res, 200, await state(sess));
@@ -104,19 +105,19 @@ export default async function handler(req, res) {
         people.push({ id: existing ? existing.id : id(), name });
       }
       if (!people.some((p) => p.id === config.host)) return send(res, 400, { error: "You can't remove the host" });
-      if (config.host !== by.id) return send(res, 403, { error: 'Only the host can edit people' });
+      if (!isOwnerName(by.name)) return send(res, 403, { error: 'Only Wells can edit people' });
       await store.updateConfig((c) => ({ ...c, people }));
       return send(res, 200, await state(sess));
     }
 
     if (action === 'logoffAll') {
-      if (config.host !== by.id) return send(res, 403, { error: 'Only the host can log off all devices' });
+      if (!isOwnerName(by.name)) return send(res, 403, { error: 'Only Wells can log off all devices' });
       await rotateSecret();
       return send(res, 200, { ok: true });
     }
 
     if (action === 'reset') {
-      if (config.host !== by.id) return send(res, 403, { error: 'Only the host can reset' });
+      if (!isOwnerName(by.name)) return send(res, 403, { error: 'Only Wells can close the pot' });
       if (body.confirm !== 'RESET') return send(res, 400, { error: 'Type RESET to confirm' });
       await store.reset();
       return send(res, 200, await state(sess));
