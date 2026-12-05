@@ -20,6 +20,14 @@ export default async function handler(req, res) {
       return send(res, 503, { error: `APP_PASSWORD must be at least ${MIN_PASSWORD_LENGTH} characters. Change it in Vercel and redeploy.` });
     }
 
+    // On Vercel each API route runs in its own instance, so without shared storage the
+    // signing key and the pot itself would differ between them and every log on would fail.
+    if (process.env.VERCEL && !store.persistent) {
+      return send(res, 503, {
+        error: 'Storage is not connected. In Vercel, open Storage, create a Blob store, connect it to this project, then redeploy.',
+      });
+    }
+
     const body = await readJson(req);
     const name = cleanName(body.name);
     if (!name) return send(res, 400, { error: 'Enter your name.' });
