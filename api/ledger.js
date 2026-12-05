@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { readJson, send } from '../lib/http.js';
-import { session, renew, rotateSecret } from '../lib/auth.js';
+import { session, renew, rotateSecret, issueToken } from '../lib/auth.js';
 import * as store from '../lib/store.js';
 import { toMinor, CalcError } from '../public/calc.js';
 
@@ -15,9 +15,10 @@ function currency() {
   };
 }
 
-async function state() {
+async function state(sess) {
   const { config, balance, tx } = await store.load();
-  return { configured: Boolean(config), config, balance, tx, currency: currency(), persistent: store.persistent };
+  const me = config && sess?.pid && config.people.some((p) => p.id === sess.pid) ? sess.pid : null;
+  return { configured: Boolean(config), config, balance, tx, me, currency: currency(), persistent: store.persistent };
 }
 
 function personIn(config, pid) {
@@ -31,7 +32,7 @@ export default async function handler(req, res) {
     const fresh = await renew(sess);
     if (fresh) res.setHeader('X-Session-Token', fresh);
 
-    if (req.method === 'GET') return send(res, 200, await state());
+    if (req.method === 'GET') return send(res, 200, await state(sess));
     if (req.method !== 'POST') return send(res, 405, { error: 'Method not allowed' });
 
     const body = await readJson(req);
@@ -39,27 +40,33 @@ export default async function handler(req, res) {
     const now = Date.now();
 
     if (action === 'setup') {
-      const names = (Array.isArray(body.people) ? body.people : []).map((n) => clean(n, 24)).filter(Boolean);
-      if (names.length < 1) return send(res, 400, { error: 'Add at least one person' });
-      if (names.length > MAX_PEOPLE) return send(res, 400, { error: `Max ${MAX_PEOPLE} people` });
+      // The pot is opened by whoever logs on first; they become the host.
+      const name = clean(sess.name, 24);
+      if (!name) return send(res, 400, { error: 'Log on again with your name' });
       let start;
-      try { start = toMinor(body.start); } catch (e) { return send(res, 400, { error: `Starting amount: ${e.message}` }); }
-      if (start < 0) return send(res, 400, { error: "Starting amount can't be negative" });
-      const people = names.map((name) => ({ id: id(), name }));
-      const hostIdx = Number.isInteger(body.host) && people[body.host] ? body.host : 0;
-      const config = { people, host: people[hostIdx].id, start, createdAt: now };
+      try { start = toMinor(body.start); } catch (e) { return send(res, 400, { error: `Check the opening balance: ${e.message.toLowerCase()}` }); }
+      if (start < 0) return send(res, 400, { error: "The opening balance can't be negative" });
+      const person = { id: id(), name };
+      const config = { people: [person], host: person.id, start, createdAt: now };
       const ok = await store.init(config, start, {
-        id: id(), kind: 'start', amount: start, expr: clean(body.start, 200), note: 'Opening balance',
-        by: people[hostIdx].id, at: now,
+        id: id(), kind: 'start', amount: start, expr: clean(body.start, 200), note: 'Opening balance', by: person.id, at: now,
       });
-      if (!ok) return send(res, 409, { error: 'Already set up' });
-      return send(res, 200, await state());
+      let me = person;
+      if (!ok) { // someone else opened it a moment ago: join theirs instead
+        const j = await store.joinPerson(name, id(), now, MAX_PEOPLE);
+        if (!j || j.full) return send(res, 409, { error: 'The pot was just opened by someone else and is full' });
+        me = j.person;
+      }
+      const claims = { pid: me.id, name: me.name };
+      const token = await issueToken(sess.iat, claims);
+      res.setHeader('X-Session-Token', token);
+      return send(res, 200, await state(claims));
     }
 
     const { config } = await store.load(1);
     if (!config) return send(res, 409, { error: 'Not set up yet' });
-    const by = personIn(config, body.by);
-    if (!by) return send(res, 400, { error: 'Pick who you are first' });
+    const by = personIn(config, sess.pid);
+    if (!by) return send(res, 403, { error: "You're not part of this pot any more. Log off and log on again." });
 
     if (action === 'tx') {
       const type = body.type === 'out' ? 'out' : body.type === 'in' ? 'in' : null;
@@ -74,17 +81,17 @@ export default async function handler(req, res) {
       await store.apply(delta, {
         id: id(), kind: type, amount: delta, expr: clean(body.expr, 200), note: clean(body.note, 60), by: by.id, at: now,
       });
-      return send(res, 200, await state());
+      return send(res, 200, await state(sess));
     }
 
     if (action === 'host') {
       const host = personIn(config, body.host);
       if (!host) return send(res, 400, { error: 'Unknown person' });
-      if (config.host === host.id) return send(res, 200, await state());
+      if (config.host === host.id) return send(res, 200, await state(sess));
       if (config.host !== by.id) return send(res, 403, { error: 'Only the current host can hand over hosting' });
       await store.updateConfig((c) => ({ ...c, host: host.id }));
       await store.apply(0, { id: id(), kind: 'host', amount: 0, note: `${host.name} is now the host`, target: host.id, by: by.id, at: now });
-      return send(res, 200, await state());
+      return send(res, 200, await state(sess));
     }
 
     if (action === 'people') {
@@ -99,7 +106,7 @@ export default async function handler(req, res) {
       if (!people.some((p) => p.id === config.host)) return send(res, 400, { error: "You can't remove the host" });
       if (config.host !== by.id) return send(res, 403, { error: 'Only the host can edit people' });
       await store.updateConfig((c) => ({ ...c, people }));
-      return send(res, 200, await state());
+      return send(res, 200, await state(sess));
     }
 
     if (action === 'logoffAll') {
@@ -112,7 +119,7 @@ export default async function handler(req, res) {
       if (config.host !== by.id) return send(res, 403, { error: 'Only the host can reset' });
       if (body.confirm !== 'RESET') return send(res, 400, { error: 'Type RESET to confirm' });
       await store.reset();
-      return send(res, 200, await state());
+      return send(res, 200, await state(sess));
     }
 
     return send(res, 400, { error: 'Unknown action' });

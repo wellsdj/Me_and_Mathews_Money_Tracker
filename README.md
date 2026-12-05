@@ -20,10 +20,13 @@ If the Blob store isn't connected, the app shows a yellow warning, because balan
 
 ## How it works
 
-- **Setup:** on first log on you set the opening balance, add people and choose the host.
+- **Log on:** type your name, then the shared password. The app knows who you are from your name (any capitalisation). A name it has never seen joins the pot as a new person (up to 8).
+- **Setup:** the first person to log on sets the opening balance and becomes the host.
+- **Profile picture:** new people are asked for a picture (they can skip it, and change it later under Manage). Its main colour tints your profile panel, Spotify-style; on dark colours the text turns white.
+- **Chart:** the balance history can show all time, this year, this month or this week. Hover (or touch) to see the balance at any point and the payment that changed it; drag across the chart to zoom in.
 - **Pay in and take out:** enter an amount (sums like `(150 + 50) × 3` work and follow BODMAS), check the details, then confirm.
 - **Statement:** every transaction is listed by day with who made it, the time and the balance afterwards. Tap one for full details.
-- **Host:** only the host can hand the role over, edit people, log off all devices or close the pot.
+- **Host:** only the host can hand the role over, rename or remove people, log off all devices or close the pot.
 
 ## Security
 
@@ -38,6 +41,6 @@ If the Blob store isn't connected, the app shows a yellow warning, because balan
 ## Local development
 
 ```bash
-APP_PASSWORD=test node dev-server.js   # http://localhost:3000 (in-memory storage)
+APP_PASSWORD=test12345 node dev-server.js   # http://localhost:3000 (in-memory storage)
 npm test                              # calculator tests
 ```

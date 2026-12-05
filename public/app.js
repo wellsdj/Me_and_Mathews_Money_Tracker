@@ -4,8 +4,11 @@ import { toMinor, isPlainNumber } from './calc.js';
 const S = {
   token: sessionStorage.getItem('sc_token'),
   lastLogon: JSON.parse(sessionStorage.getItem('sc_logon') || 'null'),
-  me: localStorage.getItem('sc_me'),
+  me: sessionStorage.getItem('sc_me'),
+  name: sessionStorage.getItem('sc_name') || localStorage.getItem('sc_last_name') || '',
   data: null,
+  profiles: null,
+  chart: { range: 'all', zoom: null },
   view: { name: 'home' },
   flash: null,          // message shown on the log on page
   lastActivity: Date.now(),
@@ -37,6 +40,14 @@ const person = (id) => people().find((p) => p.id === id);
 const nameOf = (id) => person(id)?.name ?? 'Someone';
 const hostId = () => S.data?.config?.host;
 const iAmHost = () => S.me && S.me === hostId();
+
+const initialsOf = (n) => (n || '?').trim().split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
+// small round picture (or initials) for a person
+function avatarHtml(id, cls = '') {
+  const pr = S.profiles?.[id];
+  if (pr) return `<img class="av ${cls}" src="${esc(pr.avatar)}" alt="" />`;
+  return `<span class="av initials ${cls}">${esc(initialsOf(nameOf(id)))}</span>`;
+}
 
 const toApiExpr = (e) => String(e).replace(/−/g, '-').replace(/×/g, '*').replace(/÷/g, '/');
 const prettyExpr = (e) => String(e || '').replace(/\*/g, '×').replace(/\//g, '÷').replace(/-/g, '−')
@@ -71,8 +82,8 @@ const ICON = {
 const TICK = `<svg width="26" height="26" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
 // ------------------------------------------------------------------ api
-async function api(method, body) {
-  const r = await fetch('/api/ledger', {
+async function api(method, body, path = '/api/ledger') {
+  const r = await fetch(path, {
     method,
     headers: { Authorization: `Bearer ${S.token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
@@ -84,23 +95,44 @@ async function api(method, body) {
   if (!r.ok) throw new Error(data.error || 'Something went wrong. Please try again.');
   return data;
 }
-const act = (body) => api('POST', { ...body, by: S.me });
+const act = (body) => api('POST', body).then(setData);
+
+function setMe(id) {
+  S.me = id || null;
+  if (id) sessionStorage.setItem('sc_me', id); else sessionStorage.removeItem('sc_me');
+}
+
+function setData(data) {
+  S.data = data;
+  if (data.configured) {
+    if (!data.me) { logOff("You're no longer part of this pot. Log on again to rejoin."); throw new Error('Not a member'); }
+    setMe(data.me);
+  }
+  return data;
+}
+
+async function loadProfiles() {
+  try { S.profiles = (await api('GET', null, '/api/profile')).profiles || {}; } catch { S.profiles ||= {}; }
+}
 
 async function refresh({ rerender = true } = {}) {
   if (!S.token) return;
   try {
-    const before = S.data && JSON.stringify([S.data.balance, S.data.tx[0]?.id, S.data.config]);
-    S.data = await api('GET');
-    const after = JSON.stringify([S.data.balance, S.data.tx[0]?.id, S.data.config]);
-    if (rerender && before !== after) render();
+    const key = (d) => d && JSON.stringify([d.balance, d.tx[0]?.id, d.config]);
+    const before = key(S.data);
+    setData(await api('GET'));
+    if (!S.profiles) await loadProfiles();
+    if (rerender && before !== key(S.data)) render();
   } catch (e) { console.warn(e.message); }
 }
 
 function logOff(message) {
-  S.token = null; S.data = null; S.lastLogon = null;
-  sessionStorage.removeItem('sc_token'); sessionStorage.removeItem('sc_logon');
+  S.token = null; S.data = null; S.lastLogon = null; S.profiles = null;
+  ['sc_token', 'sc_logon', 'sc_me', 'sc_name'].forEach((k) => sessionStorage.removeItem(k));
+  S.me = null;
   S.flash = message || null;
   S.view = { name: 'home' };
+  S.chart = { range: 'all', zoom: null };
   $overlay.innerHTML = '';
   render();
 }
@@ -118,24 +150,28 @@ window.addEventListener('popstate', () => {
 
 // ------------------------------------------------------------------ layout
 function sidebar(tab) {
-  const mine = S.data.tx.filter((t) => (t.kind === 'in' || t.kind === 'out')).length;
-  const byMe = S.data.tx.filter((t) => (t.kind === 'in' || t.kind === 'out') && t.by === S.me).length;
-  const share = mine ? Math.round((byMe / mine) * 100) : 0;
-  const initials = nameOf(S.me).trim().split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
+  const pays = S.data.tx.filter((t) => t.kind === 'in' || t.kind === 'out');
+  const byMe = pays.filter((t) => t.by === S.me).length;
+  const share = pays.length ? Math.round((byMe / pays.length) * 100) : 0;
+  const pr = S.profiles?.[S.me];
   const item = (name, label, icon) => `<button data-nav="${name}" ${tab === name ? 'aria-current="page"' : ''}>${icon}<span>${label}</span></button>`;
   return `
     <aside class="side">
-      <div class="brand"><img src="/coin.png" alt="" /><span>Slate Coasters</span></div>
-      <div class="profile">
-        <div class="ring" style="--p:${share}" title="${esc(nameOf(S.me))} made ${share}% of payments"><span class="avatar">${esc(initials)}</span></div>
-        <p class="welcome">${greeting()},</p>
-        <p class="pname">${esc(nameOf(S.me))}</p>
-        <span class="pill ${iAmHost() ? '' : 'player'}">${iAmHost() ? 'Host' : 'Player'}</span>
-        <p class="ring-note">${mine ? `You made ${share}% of payments` : 'No payments yet'}</p>
-        <div class="quick">
-          <button data-quick="in" aria-label="Pay in" title="Pay in">${ICON.plus}</button>
-          <button data-quick="out" aria-label="Take out" title="Take out">${ICON.minus}</button>
-          <button id="logoff" aria-label="Log off" title="Log off">${ICON.power}</button>
+      <div class="side-top ${pr ? 'tinted' : ''} ${pr?.text === 'light' ? 'light' : ''}" style="${pr ? `--pc:${pr.color}` : ''}">
+        <div class="brand"><img src="/coin.png" alt="" /><span>Slate Coasters</span></div>
+        <div class="profile">
+          <div class="ring" style="--p:${share}" title="${esc(nameOf(S.me))} made ${share}% of payments">
+            ${pr ? `<img class="avatar" src="${esc(pr.avatar)}" alt="" />` : `<span class="avatar">${esc(initialsOf(nameOf(S.me)))}</span>`}
+          </div>
+          <p class="welcome">${greeting()},</p>
+          <p class="pname">${esc(nameOf(S.me))}</p>
+          <span class="pill ${iAmHost() ? '' : 'player'}">${iAmHost() ? 'Host' : 'Player'}</span>
+          <p class="ring-note">${pays.length ? `You made ${share}% of payments` : 'No payments yet'}</p>
+          <div class="quick">
+            <button data-quick="in" aria-label="Pay in" title="Pay in">${ICON.plus}</button>
+            <button data-quick="out" aria-label="Take out" title="Take out">${ICON.minus}</button>
+            <button id="logoff" aria-label="Log off" title="Log off">${ICON.power}</button>
+          </div>
         </div>
       </div>
       <nav class="menu" aria-label="Menu">
@@ -143,7 +179,7 @@ function sidebar(tab) {
         ${item('statement', 'Statement', ICON.statement)}
         ${item('manage', 'Manage', ICON.manage)}
       </nav>
-      <p class="side-foot">${S.lastLogon ? `Last logged on ${esc(fmtDateTime(S.lastLogon))}` : 'First log on recorded'}</p>
+      <p class="side-foot">${S.lastLogon ? `You last logged on ${esc(fmtDateTime(S.lastLogon))}` : 'This is your first log on'}</p>
     </aside>`;
 }
 
@@ -167,8 +203,10 @@ function render() {
   if (!S.token) return viewLogon();
   if (!S.data) { shell('<p class="loading">Loading your account…</p>'); refresh(); return; }
   if (!S.data.configured) return viewSetup();
-  if (!person(S.me)) return viewWho();
+  if (!S.profiles) { shell('<p class="loading">Loading your account…</p>'); loadProfiles().then(render); return; }
   const v = S.view;
+  if (v.name === 'avatar') return viewAvatar();
+  if (!S.profiles[S.me] && !localStorage.getItem('sc_skip_pic_' + S.me)) { S.view = { name: 'avatar', first: true }; return viewAvatar(); }
   if (v.name === 'move') return viewMove();
   if (v.name === 'detail') return viewDetail();
   if (v.name === 'manage') return viewManage();
@@ -178,8 +216,33 @@ function render() {
   return viewHome();
 }
 
-// ---- log on
+// ---- log on: name, then password
 function viewLogon() {
+  const step = S.logonStep || (S.name ? 'password' : 'name');
+  const right = step === 'name' ? `
+      <h2>Log on</h2>
+      <p class="lead">Start with your name. If you're new, you'll join the pot.</p>
+      ${S.flash ? `<div class="notice">${esc(S.flash)}</div>` : ''}
+      <div id="err"></div>
+      <form id="login" autocomplete="off" novalidate>
+        <div class="form-group" id="f-group">
+          <label class="label" for="f">Your name</label>
+          <input class="input" id="f" maxlength="24" autocomplete="username" autocapitalize="words" spellcheck="false" value="${esc(S.name)}" />
+        </div>
+        <div class="btn-row"><button class="btn btn-primary" id="go" type="submit" style="min-width:160px">Continue</button></div>
+      </form>` : `
+      <h2>Hello, ${esc(S.name)}</h2>
+      <p class="lead">Enter the password to see the pot. <button class="link" id="notme" type="button">Not ${esc(S.name)}?</button></p>
+      ${S.flash ? `<div class="notice">${esc(S.flash)}</div>` : ''}
+      <div id="err"></div>
+      <form id="login" autocomplete="off" novalidate>
+        <input type="text" autocomplete="username" value="${esc(S.name)}" hidden readonly />
+        <div class="form-group" id="f-group">
+          <label class="label" for="f">Password</label>
+          <input class="input" id="f" type="password" autocomplete="current-password" spellcheck="false" />
+        </div>
+        <div class="btn-row"><button class="btn btn-primary" id="go" type="submit" style="min-width:160px">Log on</button></div>
+      </form>`;
   shell(`
     <div class="logon-art">
       <img src="/coin.png" alt="" />
@@ -187,45 +250,49 @@ function viewLogon() {
       <p>The shared pot for you and your friends.</p>
     </div>
     <div class="logon-form">
-      <h2>Log on</h2>
-      <p class="lead">Enter the password to see the pot.</p>
-      ${S.flash ? `<div class="notice">${esc(S.flash)}</div>` : ''}
-      <div id="err"></div>
-      <form id="login" autocomplete="off" novalidate>
-        <div class="form-group" id="pw-group">
-          <label class="label" for="pw">Password</label>
-          <input class="input" id="pw" type="password" autocomplete="current-password" spellcheck="false" />
-        </div>
-        <div class="btn-row"><button class="btn btn-primary" id="go" type="submit" style="min-width:160px">Log on</button></div>
-      </form>
+      ${right}
       <ul class="tips">
         <li>You'll be logged off after 10 minutes without activity.</li>
         <li>Closing this tab or app logs you off.</li>
         <li>Repeated wrong passwords lock logging on for 15 minutes.</li>
       </ul>
     </div>`, { mode: 'logon' });
-  const pw = $app.querySelector('#pw');
-  setTimeout(() => pw.focus(), 30);
+
+  const f = $app.querySelector('#f');
+  setTimeout(() => f.focus(), 30);
+  on('#notme', 'click', () => { S.name = ''; S.logonStep = 'name'; localStorage.removeItem('sc_last_name'); S.flash = null; render(); });
   on('#login', 'submit', async (e) => {
     e.preventDefault();
     const btn = $app.querySelector('#go');
+    const label = btn.textContent;
     const showErr = (msg) => {
       $app.querySelector('#err').innerHTML = errorSummary(msg);
-      $app.querySelector('#pw-group').classList.add('has-error');
-      btn.disabled = false; btn.textContent = 'Log on';
-      pw.value = ''; pw.focus();
+      $app.querySelector('#f-group').classList.add('has-error');
+      btn.disabled = false; btn.textContent = label;
+      if (step === 'password') f.value = '';
+      f.focus();
     };
-    if (!pw.value) return showErr('Enter your password.');
+    if (step === 'name') {
+      const name = f.value.replace(/\s+/g, ' ').trim();
+      if (!name) return showErr('Enter your name.');
+      S.name = name; S.logonStep = 'password'; S.flash = null;
+      return render();
+    }
+    if (!f.value) return showErr('Enter the password.');
     btn.disabled = true; btn.textContent = 'Logging on…';
     try {
-      const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: pw.value }) });
+      const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: S.name, password: f.value }) });
       const data = await r.json().catch(() => ({}));
       if (!r.ok) return showErr(data.error || 'We could not log you on. Please try again.');
-      S.token = data.token; S.lastLogon = data.lastLogon; S.flash = null;
+      S.token = data.token; S.lastLogon = data.lastLogon; S.flash = null; S.logonStep = null;
       S.failedSince = data.failedSince || 0;
+      S.name = data.name; setMe(data.me);
       sessionStorage.setItem('sc_token', data.token);
       sessionStorage.setItem('sc_logon', JSON.stringify(data.lastLogon));
+      sessionStorage.setItem('sc_name', data.name);
+      localStorage.setItem('sc_last_name', data.name);
       S.lastActivity = Date.now();
+      S.view = { name: 'home', joined: data.joined };
       render();
     } catch {
       showErr('We could not reach the server. Check your connection and try again.');
@@ -233,34 +300,22 @@ function viewLogon() {
   });
 }
 
-// ---- first-time setup
+// ---- first-time setup: whoever logs on first opens the pot and becomes host
 function viewSetup() {
-  const d = S.setupDraft || (S.setupDraft = { start: '', names: ['', ''], host: 0, error: null });
+  const d = S.setupDraft || (S.setupDraft = { start: '', error: null });
   shell(`
     <h1 class="page-h">Open the shared pot</h1>
-    <p class="lead">Set the opening balance and add everyone who'll use it. You only do this once.</p>
+    <p class="lead">Hi ${esc(S.name)}, you're the first one here, so you'll be the host. Set the opening balance and everyone else joins by logging on with their own name.</p>
     ${errorSummary(d.error)}
     <div class="panel panel-pad">
-      <div class="form-group">
+      <div class="form-group ${d.error ? 'has-error' : ''}">
         <label class="label" for="start">Opening balance</label>
         <span class="hint">You can enter a calculation, for example 20 × 500 + 2500.</span>
         <div class="prefix-wrap"><span class="prefix">${esc(sym())}</span><input class="input amount-input num" id="start" inputmode="decimal" value="${esc(d.start)}" /></div>
         <div class="calc-out" id="start-out"></div>
       </div>
-      <fieldset class="form-group radios">
-        <legend class="label">People</legend>
-        <span class="hint">Choose who will be the host. The host can hand the role over, edit people and close the pot.</span>
-        ${d.names.map((n, i) => `
-          <div class="person-row">
-            <input class="input" data-name="${i}" maxlength="24" aria-label="Person ${i + 1} name" value="${esc(n)}" />
-            <label class="radio"><input type="radio" name="host" value="${i}" ${d.host === i ? 'checked' : ''}/> Host</label>
-            ${d.names.length > 1 ? `<button class="btn-link" data-remove="${i}" aria-label="Remove person ${i + 1}">Remove</button>` : ''}
-          </div>`).join('')}
-        ${d.names.length < 8 ? '<button class="btn-link" id="add">Add another person</button>' : ''}
-      </fieldset>
     </div>
     <div class="btn-row"><button class="btn btn-primary" id="create">Open the pot</button></div>`);
-
   const start = $app.querySelector('#start');
   const out = $app.querySelector('#start-out');
   const update = () => {
@@ -269,57 +324,122 @@ function viewSetup() {
     catch { out.innerHTML = ''; }
   };
   start.addEventListener('input', update); update();
-  $app.querySelectorAll('[data-name]').forEach((el) => el.addEventListener('input', () => (d.names[+el.dataset.name] = el.value)));
-  $app.querySelectorAll('input[name=host]').forEach((el) => el.addEventListener('change', () => (d.host = +el.value)));
-  $app.querySelectorAll('[data-remove]').forEach((el) => el.addEventListener('click', () => {
-    const i = +el.dataset.remove; d.names.splice(i, 1);
-    if (d.host === i) d.host = 0; else if (d.host > i) d.host--;
-    render();
-  }));
-  on('#add', 'click', () => { d.names.push(''); render(); $app.querySelector(`[data-name="${d.names.length - 1}"]`)?.focus(); });
-  on('#create', 'click', async (e) => {
-    const names = d.names.map((n) => n.trim());
+  setTimeout(() => start.focus(), 30);
+  const submit = async () => {
     d.error = null;
     if (!d.start.trim()) d.error = 'Enter an opening balance.';
-    else if (names.some((n) => !n)) d.error = 'Enter a name for each person, or remove the empty row.';
     else { try { if (toMinor(d.start) < 0) d.error = "The opening balance can't be negative."; } catch (err) { d.error = `Check the opening balance: ${err.message.toLowerCase()}.`; } }
     if (d.error) return render();
-    e.target.disabled = true; e.target.textContent = 'Opening…';
+    const btn = $app.querySelector('#create');
+    btn.disabled = true; btn.textContent = 'Opening…';
     try {
-      S.data = await api('POST', { action: 'setup', start: toApiExpr(d.start), people: names, host: d.host });
-      S.setupDraft = null;
+      setData(await api('POST', { action: 'setup', start: toApiExpr(d.start) }));
+      S.setupDraft = null; S.profiles = null;
       render();
     } catch (err) { d.error = err.message; render(); }
-  });
+  };
+  on('#create', 'click', submit);
+  start.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
 }
 
-// ---- who is this
-function viewWho() {
+// ---- profile picture → Spotify-style colour
+function readAsDataURL(file) {
+  return new Promise((ok, fail) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = fail; r.readAsDataURL(file); });
+}
+
+function pickColour(ctx, size) {
+  const px = ctx.getImageData(0, 0, size, size).data;
+  let r = 0, g = 0, b = 0, w = 0, ar = 0, ag = 0, ab = 0;
+  for (let i = 0; i < px.length; i += 4) {
+    const R = px[i], G = px[i + 1], B = px[i + 2];
+    ar += R; ag += G; ab += B;
+    const max = Math.max(R, G, B), min = Math.min(R, G, B), l = (max + min) / 510;
+    const sat = max === min ? 0 : (max - min) / (255 - Math.abs(max + min - 255));
+    const weight = sat * sat * Math.max(0, 1 - Math.abs(l - 0.5) * 1.6) + 0.004; // vivid mid-tones count most
+    r += R * weight; g += G * weight; b += B * weight; w += weight;
+  }
+  const n = px.length / 4;
+  // blend vivid colour with the overall average so it feels like the picture, not a single pixel
+  const mix = (a, avg) => Math.round((a / w) * 0.75 + (avg / n) * 0.25);
+  const rgb = [mix(r, ar), mix(g, ag), mix(b, ab)];
+  const lin = (c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+  const L = 0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2]);
+  const vsWhite = 1.05 / (L + 0.05), vsInk = (L + 0.05) / 0.035;
+  return { color: '#' + rgb.map((c) => c.toString(16).padStart(2, '0')).join(''), text: vsWhite >= vsInk ? 'light' : 'dark' };
+}
+
+async function processImage(file) {
+  const src = await readAsDataURL(file);
+  const img = new Image();
+  img.src = src;
+  await img.decode();
+  const size = 200, c = document.createElement('canvas');
+  c.width = c.height = size;
+  const g = c.getContext('2d');
+  const s = Math.min(img.naturalWidth, img.naturalHeight);
+  g.drawImage(img, (img.naturalWidth - s) / 2, (img.naturalHeight - s) / 2, s, s, 0, 0, size, size);
+  const avatar = c.toDataURL('image/jpeg', 0.84);
+  const small = document.createElement('canvas');
+  small.width = small.height = 32;
+  const sg = small.getContext('2d', { willReadFrequently: true });
+  sg.drawImage(c, 0, 0, 32, 32);
+  return { avatar, ...pickColour(sg, 32) };
+}
+
+function viewAvatar() {
+  const v = S.view;
+  v.pick ||= S.profiles[S.me] ? { ...S.profiles[S.me] } : null;
+  const pr = v.pick;
   shell(`
-    <h1 class="page-h">Who's using this device?</h1>
-    <p class="lead">Payments made here are recorded under this name. You can change it later in Manage.</p>
-    <div class="panel panel-pad">
-      <fieldset class="radios">
-        <legend class="label" style="margin-bottom:6px">Choose your name</legend>
-        ${people().map((p, i) => `<label class="radio"><input type="radio" name="me" value="${p.id}" ${i === 0 ? 'checked' : ''}/> ${esc(p.name)}${p.id === hostId() ? ' (host)' : ''}</label>`).join('')}
-      </fieldset>
+    ${v.first ? '' : '<button class="back" id="back">Back to manage</button>'}
+    <h1 class="page-h">${v.first ? `Welcome${S.view.joined ? ' to the pot' : ''}, ${esc(nameOf(S.me))}` : 'Profile picture'}</h1>
+    <p class="lead">${v.first ? 'Add a profile picture. ' : ''}It sits next to your payments, and its colours tint your side of the app.</p>
+    ${errorSummary(v.error)}
+    <div class="panel avatar-pick">
+      <div class="pick-preview ${pr ? 'tinted' : ''} ${pr?.text === 'light' ? 'light' : ''}" style="${pr ? `--pc:${pr.color}` : ''}">
+        ${pr ? `<img class="pv" src="${esc(pr.avatar)}" alt="Your picture" />` : `<span class="pv initials">${esc(initialsOf(nameOf(S.me)))}</span>`}
+        <p class="pv-name">${esc(nameOf(S.me))}</p>
+        <p class="pv-note">${pr ? `Colour picked from your picture` : 'No picture yet'}</p>
+      </div>
+      <div class="pick-actions">
+        <label class="btn btn-secondary file-btn">${pr ? 'Choose a different picture' : 'Choose a picture'}<input type="file" id="file" accept="image/*" /></label>
+        <p class="hint">A square crop from the middle is used. JPEG or PNG works best.</p>
+      </div>
     </div>
-    <div class="btn-row"><button class="btn btn-primary" id="save">Continue</button></div>`);
-  on('#save', 'click', () => {
-    S.me = $app.querySelector('input[name=me]:checked').value;
-    localStorage.setItem('sc_me', S.me);
-    go({ name: 'home' });
+    <div class="btn-row">
+      <button class="btn btn-primary" id="save" ${pr && pr !== S.profiles[S.me] && v.changed ? '' : 'disabled'}>Save picture</button>
+      ${v.first ? '<button class="btn-link" id="skip">Skip for now</button>' : (S.profiles[S.me] ? '<button class="btn-link" id="remove">Remove picture</button>' : '')}
+    </div>`, { tab: 'manage' });
+
+  on('#file', 'change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try { v.pick = await processImage(file); v.changed = true; v.error = null; }
+    catch { v.error = "That file couldn't be read as a picture. Try a JPEG or PNG."; }
+    render();
   });
+  const done = () => { S.view = v.first ? { name: 'home' } : { name: 'manage', msg: 'Profile picture saved.' }; render(); };
+  on('#save', 'click', async (e) => {
+    e.target.disabled = true; e.target.textContent = 'Saving…';
+    try { S.profiles = (await api('POST', v.pick, '/api/profile')).profiles; done(); }
+    catch (err) { v.error = err.message; render(); }
+  });
+  on('#skip', 'click', () => { localStorage.setItem('sc_skip_pic_' + S.me, '1'); S.view = { name: 'home' }; render(); });
+  on('#remove', 'click', async () => {
+    try { S.profiles = (await api('POST', { remove: true }, '/api/profile')).profiles; S.view = { name: 'manage', msg: 'Profile picture removed.' }; render(); }
+    catch (err) { v.error = err.message; render(); }
+  });
+  on('#back', 'click', () => go({ name: 'manage' }));
 }
 
 // ---- account home
 function txTitle(t) {
   if (t.note) return t.note;
-  return { in: 'Paid in', out: 'Taken out', host: 'Host changed', start: 'Opening balance' }[t.kind];
+  return { in: 'Paid in', out: 'Taken out', host: 'Host changed', start: 'Opening balance', join: 'Joined' }[t.kind];
 }
 function txLine(t) {
   const who = esc(nameOf(t.by));
-  const verb = { in: `Paid in by ${who}`, out: `Taken out by ${who}`, host: `Changed by ${who}`, start: `Opened by ${who}` }[t.kind];
+  const verb = { in: `Paid in by ${who}`, out: `Taken out by ${who}`, host: `Changed by ${who}`, start: `Opened by ${who}`, join: 'New member' }[t.kind];
   return `${verb} at ${fmtTime(t.at)}`;
 }
 
@@ -329,41 +449,182 @@ const compact = (minor) => {
   return sym() + n.replace(/\.0+([kM])$/, '$1');
 };
 
-function balanceChart(tx) {
-  const pts = tx.filter((t) => t.kind !== 'host').slice(0, 24).reverse().map((t) => ({ v: t.balanceAfter, at: t.at }));
-  if (pts.length < 2) return '<p class="chart-empty">Your balance history appears here after the first payment.</p>';
-  const W = 640, H = 210, L = 54, R = 18, T = 40, B = 26;
-  let lo = Math.min(...pts.map((p) => p.v)), hi = Math.max(...pts.map((p) => p.v));
-  if (lo === hi) { lo -= 100; hi += 100; }
-  const pad = (hi - lo) * 0.12; lo -= pad; hi += pad;
-  const x = (i) => L + (i * (W - L - R)) / (pts.length - 1);
-  const y = (v) => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
-  const P = pts.map((p, i) => [x(i), y(p.v)]);
-  let d = `M${P[0][0]},${P[0][1]}`;
-  for (let i = 1; i < P.length; i++) {
-    const [x0, y0] = P[i - 1], [x1, y1] = P[i], mx = (x0 + x1) / 2;
-    d += ` C${mx},${y0} ${mx},${y1} ${x1},${y1}`;
+// ---- interactive balance chart: range buttons, hover readout, drag to zoom
+const RANGES = [['all', 'All time'], ['year', 'This year'], ['month', 'This month'], ['week', 'This week']];
+const CW = 640, CH = 230, CL = 58, CR = 16, CT = 22, CB = 30;
+
+function chartSeries() {
+  return S.data.tx.filter((t) => t.kind === 'in' || t.kind === 'out' || t.kind === 'start')
+    .map((t) => ({ t: t.at, v: t.balanceAfter, tx: t })).reverse(); // oldest first
+}
+
+function rangeStart(range, first) {
+  const n = new Date();
+  if (range === 'year') return new Date(n.getFullYear(), 0, 1).getTime();
+  if (range === 'month') return new Date(n.getFullYear(), n.getMonth(), 1).getTime();
+  if (range === 'week') { const d = new Date(n.getFullYear(), n.getMonth(), n.getDate()); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return d.getTime(); }
+  return first;
+}
+
+function chartDomain(pts) {
+  if (S.chart.zoom) return S.chart.zoom;
+  const now = Date.now();
+  let t0 = rangeStart(S.chart.range, pts[0].t);
+  if (S.chart.range === 'all') t0 = Math.min(pts[0].t - (now - pts[0].t) * 0.04, now - 5 * 60e3); // a little room before the first payment
+  if (now - t0 < 5 * 60e3) t0 = now - 5 * 60e3;
+  return [t0, now];
+}
+
+const balanceAt = (pts, t) => { let v = null; for (const p of pts) { if (p.t <= t) v = p.v; else break; } return v; };
+
+function fmtTick(t, span) {
+  const d = new Date(t);
+  if (span < 2 * 86400e3) return fmtTime(t);
+  if (span < 300 * 86400e3) return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  return d.toLocaleDateString('en-GB', { month: 'short', year: 'numeric' });
+}
+const fmtWhen = (t) => `${new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}, ${fmtTime(t)}`;
+
+function chartPanel() {
+  return `
+    <div class="panel panel-pad">
+      <div class="panel-head chart-head">
+        <h2 class="sec-h">Balance history</h2>
+        <div class="seg" role="group" aria-label="Time range">
+          ${RANGES.map(([k, l]) => `<button data-range="${k}" aria-pressed="${!S.chart.zoom && S.chart.range === k}">${l}</button>`).join('')}
+        </div>
+      </div>
+      <div class="chart-wrap" id="chart"></div>
+      <div class="chart-foot"><span id="chart-span"></span><button class="link" id="unzoom" hidden>Reset zoom</button><span class="chart-help">Drag across the chart to zoom in</span></div>
+    </div>`;
+}
+
+function mountChart() {
+  const wrap = document.getElementById('chart');
+  if (!wrap) return;
+  const pts = chartSeries();
+  $app.querySelectorAll('[data-range]').forEach((b) => b.addEventListener('click', () => {
+    S.chart = { range: b.dataset.range, zoom: null };
+    $app.querySelectorAll('[data-range]').forEach((x) => x.setAttribute('aria-pressed', x === b));
+    draw();
+  }));
+  on('#unzoom', 'click', () => { S.chart.zoom = null; $app.querySelectorAll('[data-range]').forEach((x) => x.setAttribute('aria-pressed', x.dataset.range === S.chart.range)); draw(); });
+
+  function draw() {
+    if (!pts.length) { wrap.innerHTML = '<p class="chart-empty">Your balance history appears here after the first payment.</p>'; return; }
+    const [t0, t1] = chartDomain(pts);
+    const inView = pts.filter((p) => p.t > t0 && p.t <= t1);
+    const startV = balanceAt(pts, t0);
+    const vals = [...inView.map((p) => p.v), ...(startV !== null ? [startV] : [])];
+    if (!vals.length) {
+      wrap.innerHTML = '<p class="chart-empty">The pot didn\'t have a balance yet in this period.</p>';
+      document.getElementById('chart-span').textContent = `${fmtWhen(t0)} to ${S.chart.zoom ? fmtWhen(t1) : 'now'}`;
+      document.getElementById('unzoom').hidden = !S.chart.zoom;
+      return;
+    }
+    let lo = Math.min(...vals), hi = Math.max(...vals);
+    if (lo === hi) { lo -= Math.max(100, Math.abs(lo) * 0.05); hi += Math.max(100, Math.abs(hi) * 0.05); }
+    const pad = (hi - lo) * 0.14; lo -= pad; hi += pad;
+    const x = (t) => CL + ((t - t0) / (t1 - t0)) * (CW - CL - CR);
+    const y = (v) => CT + (1 - (v - lo) / (hi - lo)) * (CH - CT - CB);
+
+    // stepped line: a balance holds until the next payment changes it
+    let cur = startV, d = '', firstX;
+    if (cur !== null) { firstX = x(t0); d = `M${firstX},${y(cur)}`; }
+    for (const p of inView) {
+      const px = x(p.t);
+      if (cur === null) { firstX = px; d = `M${px},${y(p.v)}`; }
+      else d += ` H${px} V${y(p.v)}`;
+      cur = p.v;
+    }
+    const lastX = x(Math.min(t1, Date.now()));
+    if (cur !== null) d += ` H${lastX}`;
+    const area = d ? `${d} V${CH - CB} H${firstX} Z` : '';
+
+    const grid = [0, 0.5, 1].map((f) => {
+      const gv = lo + pad + f * (hi - lo - 2 * pad), gy = y(gv);
+      return `<line class="grid" x1="${CL}" x2="${CW - CR}" y1="${gy}" y2="${gy}"/><text class="axis" x="${CL - 8}" y="${gy + 4}" text-anchor="end">${esc(compact(Math.round(gv)))}</text>`;
+    }).join('');
+    const span = t1 - t0;
+    const ticks = [0, 1 / 3, 2 / 3, 1].map((f, i) => {
+      const t = t0 + f * span;
+      return `<text class="axis" x="${x(t)}" y="${CH - 8}" text-anchor="${i === 0 ? 'start' : i === 3 ? 'end' : 'middle'}">${esc(fmtTick(t, span))}</text>`;
+    }).join('');
+    const dots = inView.length <= 80 ? inView.map((p) => `<circle class="dot" cx="${x(p.t)}" cy="${y(p.v)}" r="3.5"/>`).join('') : '';
+
+    wrap.innerHTML = `
+      <svg class="chart" viewBox="0 0 ${CW} ${CH}" role="img" aria-label="Balance from ${esc(fmtWhen(t0))} to ${esc(fmtWhen(t1))}">
+        <defs><linearGradient id="fade" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#4f52d9" stop-opacity=".22"/><stop offset="1" stop-color="#4f52d9" stop-opacity="0"/></linearGradient></defs>
+        ${grid}${ticks}
+        ${area ? `<path d="${area}" fill="url(#fade)"/><path class="line" d="${d}"/>` : ''}
+        ${dots}
+        <rect class="sel" x="0" y="${CT}" width="0" height="${CH - CT - CB}" visibility="hidden"/>
+        <line class="cross" x1="0" x2="0" y1="${CT}" y2="${CH - CB}" visibility="hidden"/>
+        <circle class="mark" r="5.5" visibility="hidden"/>
+        <rect class="hit" x="${CL}" y="0" width="${CW - CL - CR}" height="${CH}" fill="transparent"/>
+      </svg>
+      <div class="tip" hidden></div>`;
+
+    document.getElementById('chart-span').textContent = `${fmtWhen(t0)} to ${S.chart.zoom ? fmtWhen(t1) : 'now'}`;
+    document.getElementById('unzoom').hidden = !S.chart.zoom;
+    const help = $app.querySelector('.chart-help'); if (help) help.hidden = !!S.chart.zoom;
+
+    const svgEl = wrap.querySelector('svg'), tip = wrap.querySelector('.tip');
+    const cross = svgEl.querySelector('.cross'), mark = svgEl.querySelector('.mark'), sel = svgEl.querySelector('.sel');
+    const toX = (e) => { const r = svgEl.getBoundingClientRect(); return Math.min(CW - CR, Math.max(CL, ((e.clientX - r.left) * CW) / r.width)); };
+    const toT = (vx) => t0 + ((vx - CL) / (CW - CL - CR)) * span;
+    let dragFrom = null, dragging = false;
+
+    function hover(vx) {
+      const t = Math.min(toT(vx), Date.now());
+      const v = balanceAt(pts, t);
+      if (v === null) { hide(); return; }
+      // snap to a payment if one is close by
+      let near = null;
+      for (const p of inView) if (Math.abs(x(p.t) - vx) < 9) near = p;
+      const hx = near ? x(near.t) : vx, hv = near ? near.v : v, ht = near ? near.t : t;
+      cross.setAttribute('x1', hx); cross.setAttribute('x2', hx); cross.setAttribute('visibility', 'visible');
+      mark.setAttribute('cx', hx); mark.setAttribute('cy', y(hv)); mark.setAttribute('visibility', 'visible');
+      tip.innerHTML = `<b class="num">${m(hv)}</b><span>${esc(fmtWhen(ht))}</span>${near && near.tx.kind !== 'start'
+        ? `<span class="${amountCls(near.tx)}">${amountHtml(near.tx)} ${esc(txTitle(near.tx))}</span>` : near ? '<span>Opening balance</span>' : ''}`;
+      tip.hidden = false;
+      const r = svgEl.getBoundingClientRect(), px = (hx / CW) * r.width;
+      tip.style.left = `${Math.min(Math.max(px, 70), r.width - 70)}px`;
+      tip.style.top = `${(y(hv) / CH) * r.height}px`;
+    }
+    function hide() { cross.setAttribute('visibility', 'hidden'); mark.setAttribute('visibility', 'hidden'); tip.hidden = true; }
+
+    svgEl.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      dragFrom = toX(e); dragging = false;
+      svgEl.setPointerCapture(e.pointerId);
+    });
+    svgEl.addEventListener('pointermove', (e) => {
+      const vx = toX(e);
+      if (dragFrom !== null && Math.abs(vx - dragFrom) > 6) {
+        dragging = true;
+        sel.setAttribute('x', Math.min(dragFrom, vx)); sel.setAttribute('width', Math.abs(vx - dragFrom)); sel.setAttribute('visibility', 'visible');
+      }
+      hover(vx);
+    });
+    const end = (e) => {
+      if (dragFrom === null) return;
+      const vx = toX(e);
+      if (dragging && Math.abs(vx - dragFrom) > 12) {
+        let a = toT(Math.min(dragFrom, vx)), b = toT(Math.max(dragFrom, vx));
+        if (b - a < 60e3) b = a + 60e3;
+        S.chart.zoom = [a, b];
+        $app.querySelectorAll('[data-range]').forEach((x) => x.setAttribute('aria-pressed', 'false'));
+        dragFrom = null; draw(); return;
+      }
+      dragFrom = null; sel.setAttribute('visibility', 'hidden');
+      if (e.pointerType !== 'mouse') hover(vx);
+    };
+    svgEl.addEventListener('pointerup', end);
+    svgEl.addEventListener('pointercancel', () => { dragFrom = null; sel.setAttribute('visibility', 'hidden'); hide(); });
+    svgEl.addEventListener('pointerleave', (e) => { if (dragFrom === null && e.pointerType === 'mouse') hide(); });
   }
-  const area = `${d} L${P[P.length - 1][0]},${H - B} L${P[0][0]},${H - B} Z`;
-  const grid = [0, 0.5, 1].map((f) => {
-    const gv = lo + pad + f * (hi - lo - 2 * pad), gy = y(gv);
-    return `<line class="grid" x1="${L}" x2="${W - R}" y1="${gy}" y2="${gy}"/><text class="axis" x="${L - 8}" y="${gy + 4}" text-anchor="end">${esc(compact(Math.round(gv)))}</text>`;
-  }).join('');
-  const day = (t) => new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) + ' ' + fmtTime(t);
-  const [lx, ly] = P[P.length - 1];
-  const label = money(pts[pts.length - 1].v);
-  const bw = label.length * 7.4 + 18;
-  const bx = Math.min(Math.max(lx - bw / 2, L), W - R - bw);
-  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Balance over the last ${pts.length} transactions, now ${esc(label)}">
-    <defs><linearGradient id="fade" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#4f52d9" stop-opacity=".22"/><stop offset="1" stop-color="#4f52d9" stop-opacity="0"/></linearGradient></defs>
-    ${grid}
-    <path d="${area}" fill="url(#fade)"/>
-    <path class="line" d="${d}"/>
-    ${P.map(([px, py]) => `<circle class="dot" cx="${px}" cy="${py}" r="3.5"/>`).join('')}
-    <g class="bubble"><rect x="${bx}" y="${ly - 36}" width="${bw}" height="24" rx="6"/><text x="${bx + bw / 2}" y="${ly - 19.5}" text-anchor="middle">${esc(label)}</text></g>
-    <text class="axis" x="${L}" y="${H - 6}">${esc(day(pts[0].at))}</text>
-    <text class="axis" x="${W - R}" y="${H - 6}" text-anchor="end">${esc(day(pts[pts.length - 1].at))}</text>
-  </svg>`;
+  draw();
 }
 
 function statCard(kind, list) {
@@ -383,13 +644,14 @@ function statCard(kind, list) {
     </div>`;
 }
 
+const isEvent = (t) => t.kind === 'host' || t.kind === 'join';
 const amountHtml = (t) => t.kind === 'start' ? m(t.amount) : m(t.amount, { sign: true });
 const amountCls = (t) => (t.kind === 'in' ? 'green' : t.kind === 'out' ? 'pink' : '');
 
 function viewHome() {
   const { config, balance, tx } = S.data;
   const ins = tx.filter((t) => t.kind === 'in'), outs = tx.filter((t) => t.kind === 'out');
-  const recent = tx.filter((t) => t.kind !== 'host').slice(0, 6);
+  const recent = tx.filter((t) => !isEvent(t)).slice(0, 6);
   const opened = tx.length ? tx[tx.length - 1].at : config.createdAt;
   const names = people().map((p) => p.name);
   const namesText = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0];
@@ -399,10 +661,7 @@ function viewHome() {
     ${S.failedSince ? `<div class="notice warn">There ${S.failedSince === 1 ? 'was 1 unsuccessful attempt' : `were ${S.failedSince} unsuccessful attempts`} to log on since the last successful log on.</div>` : ''}
     <div class="home">
       <div class="col">
-        <div class="panel panel-pad">
-          <div class="panel-head"><h2 class="sec-h">Balance history</h2><span class="range">Last ${Math.min(24, tx.filter((t) => t.kind !== 'host').length)} transactions</span></div>
-          ${balanceChart(tx)}
-        </div>
+        ${chartPanel()}
         <div class="stats">${statCard('in', ins)}${statCard('out', outs)}</div>
       </div>
       <div class="col right">
@@ -419,6 +678,7 @@ function viewHome() {
           <div class="panel-head"><h2 class="sec-h">Recent</h2>${tx.length > 6 ? '<button class="link" id="all">See all</button>' : ''}</div>
           ${recent.length ? `<ul class="recent">${recent.map((t) => `
             <li><button data-id="${t.id}">
+              ${avatarHtml(t.by, 'sm')}
               <span class="tx"><span class="t">${esc(txTitle(t))}</span><span class="s">${esc(nameOf(t.by))}, ${fmtTime(t.at)}</span></span>
               <span class="a num ${amountCls(t)}">${amountHtml(t)}</span>
             </button></li>`).join('')}</ul>` : '<p class="empty">No payments yet.</p>'}
@@ -429,6 +689,7 @@ function viewHome() {
   $app.querySelectorAll('[data-quick-home]').forEach((b) => b.addEventListener('click', () => go({ name: 'move', type: 'in', step: 'form', expr: '', note: '' })));
   $app.querySelectorAll('.recent [data-id]').forEach((b) => b.addEventListener('click', () => go({ name: 'detail', id: b.dataset.id })));
   on('#all', 'click', () => go({ name: 'statement' }));
+  mountChart();
 }
 
 function viewStatement() {
@@ -448,8 +709,9 @@ function viewStatement() {
         <div class="st-date">${esc(g.label)}</div>
         ${g.items.map((t) => `
           <button class="st-row" data-id="${t.id}">
+            ${avatarHtml(t.by)}
             <span class="st-desc"><span class="t">${esc(txTitle(t))}</span><span class="s">${txLine(t)}</span></span>
-            ${t.kind === 'host' ? '' : `<span class="st-amt num"><span class="a ${amountCls(t)}">${amountHtml(t)}</span><span class="b">Balance ${m(t.balanceAfter)}</span></span>`}
+            ${isEvent(t) ? '' : `<span class="st-amt num"><span class="a ${amountCls(t)}">${amountHtml(t)}</span><span class="b">Balance ${m(t.balanceAfter)}</span></span>`}
           </button>`).join('')}`).join('') : '<p class="empty">No transactions yet.</p>'}
     </div>`, { tab: 'statement' });
   $app.querySelectorAll('.st-row').forEach((b) => b.addEventListener('click', () => go({ name: 'detail', id: b.dataset.id })));
@@ -582,19 +844,19 @@ function viewMove() {
 function viewDetail() {
   const t = S.data.tx.find((x) => x.id === S.view.id);
   if (!t) return go({ name: 'home' });
-  const type = { in: 'Pay in', out: 'Take out', start: 'Opening balance', host: 'Host change' }[t.kind];
+  const type = { in: 'Pay in', out: 'Take out', start: 'Opening balance', host: 'Host change', join: 'New member' }[t.kind];
   shell(`
     <button class="back" id="back">Back</button>
     <h1 class="page-h">${esc(txTitle(t))}</h1>
     <p class="lead">${esc(fmtDateTime(t.at))}</p>
     <div class="panel">
       <dl class="details">
-        ${t.kind === 'host' ? '' : `<div class="r"><dt>Amount</dt><dd><span class="big num">${t.kind === 'start' ? m(t.amount) : m(t.amount, { sign: true })}</span></dd></div>`}
+        ${isEvent(t) ? '' : `<div class="r"><dt>Amount</dt><dd><span class="big num">${t.kind === 'start' ? m(t.amount) : m(t.amount, { sign: true })}</span></dd></div>`}
         <div class="r"><dt>Type</dt><dd>${type}</dd></div>
         ${t.expr && !isPlainNumber(t.expr) ? `<div class="r"><dt>Calculation</dt><dd class="num">${esc(prettyExpr(t.expr))}</dd></div>` : ''}
         ${t.note && t.kind !== 'start' ? `<div class="r"><dt>Reference</dt><dd>${esc(t.note)}</dd></div>` : ''}
         <div class="r"><dt>Made by</dt><dd>${esc(nameOf(t.by))}</dd></div>
-        ${t.kind === 'host' ? '' : `<div class="r"><dt>Balance after</dt><dd class="num">${m(t.balanceAfter)}</dd></div>`}
+        ${isEvent(t) ? '' : `<div class="r"><dt>Balance after</dt><dd class="num">${m(t.balanceAfter)}</dd></div>`}
         <div class="r"><dt>Transaction reference</dt><dd class="num">${esc(t.id.toUpperCase())}</dd></div>
       </dl>
     </div>`, { tab: 'statement' });
@@ -607,17 +869,15 @@ function viewManage() {
   const v = S.view;
   shell(`
     <h1 class="page-h">Manage</h1>
-    <p class="lead">Settings for this device and the shared pot.</p>
+    <p class="lead">Your profile and the shared pot's settings.</p>
     ${v.msg ? `<div class="notice">${esc(v.msg)}</div>` : ''}
     ${errorSummary(v.error)}
 
-    <h2 class="sec-h">This device</h2>
-    <div class="panel panel-pad">
-      <fieldset class="radios">
-        <legend class="label" style="margin-bottom:6px">Payments from this device are made by</legend>
-        ${people().map((p) => `<label class="radio"><input type="radio" name="me" value="${p.id}" ${p.id === S.me ? 'checked' : ''}/> ${esc(p.name)}</label>`).join('')}
-      </fieldset>
-      <div class="btn-row" style="margin-top:14px"><button class="btn btn-secondary" id="save-me">Save</button></div>
+    <h2 class="sec-h">Your profile</h2>
+    <div class="panel panel-pad me-row">
+      ${avatarHtml(S.me, 'lg')}
+      <div class="grow"><strong>${esc(nameOf(S.me))}</strong><br /><span class="hint" style="margin:0">To use the app as someone else, log off and log on with their name.</span></div>
+      <button class="btn btn-secondary" id="pic">${S.profiles?.[S.me] ? 'Change picture' : 'Add picture'}</button>
     </div>
 
     <h2 class="sec-h">Host</h2>
@@ -655,11 +915,7 @@ function viewManage() {
         <div class="btn-row" style="margin-top:14px"><button class="btn btn-warning" id="reset">Close the pot</button></div>
       </div>` : ''}`, { tab: 'manage' });
 
-  on('#save-me', 'click', () => {
-    S.me = $app.querySelector('input[name=me]:checked').value;
-    localStorage.setItem('sc_me', S.me);
-    S.view = { name: 'manage', msg: `Saved. Payments from this device are made by ${nameOf(S.me)}.` }; render();
-  });
+  on('#pic', 'click', () => go({ name: 'avatar' }));
   on('#transfer', 'click', async (e) => {
     const to = $app.querySelector('input[name=newhost]:checked')?.value;
     if (!to || !confirm(`Make ${nameOf(to)} the host?`)) return;
@@ -684,7 +940,7 @@ function viewPeople() {
   shell(`
     <button class="back" id="back">Back to manage</button>
     <h1 class="page-h">Edit people</h1>
-    <p class="lead">Rename, add or remove people. Their past transactions stay in the statement.</p>
+    <p class="lead">Rename or remove people. New people join by logging on with their own name. Past transactions stay in the statement.</p>
     ${errorSummary(v.error)}
     <div class="panel panel-pad">
       ${v.list.map((p, i) => `
@@ -692,12 +948,10 @@ function viewPeople() {
           <input class="input" data-i="${i}" maxlength="24" aria-label="Person ${i + 1} name" value="${esc(p.name)}" />
           ${p.id === hostId() ? '<span class="tag">Host</span>' : `<button class="btn-link" data-rm="${i}">Remove</button>`}
         </div>`).join('')}
-      ${v.list.length < 8 ? '<button class="btn-link" id="add">Add another person</button>' : ''}
     </div>
     <div class="btn-row"><button class="btn btn-primary" id="save">Save changes</button><button class="btn-link" id="cancel">Cancel</button></div>`, { tab: 'manage' });
   $app.querySelectorAll('[data-i]').forEach((el) => el.addEventListener('input', () => (v.list[+el.dataset.i].name = el.value)));
   $app.querySelectorAll('[data-rm]').forEach((el) => el.addEventListener('click', () => { v.list.splice(+el.dataset.rm, 1); render(); }));
-  on('#add', 'click', () => { v.list.push({ id: null, name: '' }); render(); $app.querySelector(`[data-i="${v.list.length - 1}"]`)?.focus(); });
   on('#back', 'click', () => go({ name: 'manage' }));
   on('#cancel', 'click', () => go({ name: 'manage' }));
   on('#save', 'click', async (e) => {
