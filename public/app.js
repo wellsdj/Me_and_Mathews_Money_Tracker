@@ -305,7 +305,7 @@ function viewSetup() {
   const d = S.setupDraft || (S.setupDraft = { start: '', error: null });
   shell(`
     <h1 class="page-h">Open the shared pot</h1>
-    <p class="lead">Hi ${esc(S.name)}, you're the first one here, so you'll be the host. Set the opening balance and everyone else joins by logging on with their own name.</p>
+    <p class="lead">Hi ${esc(S.name)}, you're the first one here, so you'll be the host. Set the opening balance, or start from zero if you're not sure yet. Everyone else joins by logging on with their own name.</p>
     ${errorSummary(d.error)}
     <div class="panel panel-pad">
       <div class="form-group ${d.error ? 'has-error' : ''}">
@@ -315,7 +315,7 @@ function viewSetup() {
         <div class="calc-out" id="start-out"></div>
       </div>
     </div>
-    <div class="btn-row"><button class="btn btn-primary" id="create">Open the pot</button></div>`);
+    <div class="btn-row"><button class="btn btn-primary" id="create">Open the pot</button><button class="btn btn-secondary" id="unsure">Not sure yet</button></div>`);
   const start = $app.querySelector('#start');
   const out = $app.querySelector('#start-out');
   const update = () => {
@@ -325,12 +325,13 @@ function viewSetup() {
   };
   start.addEventListener('input', update); update();
   setTimeout(() => start.focus(), 30);
-  const submit = async () => {
+  const submit = async (zero) => {
     d.error = null;
+    if (zero === true) d.start = '0';
     if (!d.start.trim()) d.error = 'Enter an opening balance.';
     else { try { if (toMinor(d.start) < 0) d.error = "The opening balance can't be negative."; } catch (err) { d.error = `Check the opening balance: ${err.message.toLowerCase()}.`; } }
     if (d.error) return render();
-    const btn = $app.querySelector('#create');
+    const btn = $app.querySelector(zero === true ? '#unsure' : '#create');
     btn.disabled = true; btn.textContent = 'Opening…';
     try {
       setData(await api('POST', { action: 'setup', start: toApiExpr(d.start) }));
@@ -338,7 +339,8 @@ function viewSetup() {
       render();
     } catch (err) { d.error = err.message; render(); }
   };
-  on('#create', 'click', submit);
+  on('#create', 'click', () => submit(false));
+  on('#unsure', 'click', () => submit(true));
   start.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
 }
 
