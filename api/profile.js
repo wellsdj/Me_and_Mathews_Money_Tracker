@@ -18,7 +18,8 @@ export default async function handler(req, res) {
 
     const { avatar, color, text, remove } = await readJson(req);
     if (remove) {
-      const all = await profiles.mutate((d) => { delete d[sess.pid]; });
+      await profiles.remove(sess.pid);
+      const all = await profiles.read(); delete all[sess.pid]; // listing can lag a moment behind
       return send(res, 200, { profiles: all });
     }
     if (typeof avatar !== 'string' || !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(avatar) || avatar.length > MAX_AVATAR) {
@@ -27,8 +28,9 @@ export default async function handler(req, res) {
     if (!/^#[0-9a-f]{6}$/i.test(color || '') || !['light', 'dark'].includes(text)) {
       return send(res, 400, { error: 'Bad colour' });
     }
-    const all = await profiles.mutate((d) => { d[sess.pid] = { avatar, color, text, at: Date.now() }; });
-    return send(res, 200, { profiles: all });
+    const mine = { avatar, color, text, at: Date.now() };
+    await profiles.set(sess.pid, mine);
+    return send(res, 200, { profiles: { ...(await profiles.read()), [sess.pid]: mine } });
   } catch (err) {
     console.error(err);
     return send(res, 500, { error: 'Something went wrong on the server' });

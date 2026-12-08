@@ -51,8 +51,10 @@ export default async function handler(req, res) {
     let person = null, joined = false;
     // a brand-new name typed all in lower case gets capitalised: "mathew" -> "Mathew"
     const display = name === name.toLowerCase() ? name.replace(/(^|[\s'-])(\p{L})/gu, (_, a, b) => a + b.toUpperCase()) : name;
-    const j = await store.joinPerson(display, crypto.randomBytes(6).toString('hex'), Date.now(), MAX_PEOPLE);
-    if (j?.full) return send(res, 403, { error: `This pot already has ${MAX_PEOPLE} people. Ask the host to remove someone first.` });
+    const j = await store.joinPerson(display, crypto.randomBytes(6).toString('hex'), Date.now(), MAX_PEOPLE, body.join === true);
+    if (j?.full) return send(res, 403, { error: `This pot already has ${MAX_PEOPLE} people. Ask Wells to remove someone first.` });
+    // A name we haven't seen: check they aren't already in the pot under a slightly different spelling.
+    if (j?.unknown) return send(res, 200, { needsJoin: true, name: display, people: j.names });
     if (j) ({ person, joined } = j);
 
     const claims = person ? { pid: person.id, name: person.name } : { pid: null, name: display }; // no pid yet: pot not set up

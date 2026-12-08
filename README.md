@@ -20,7 +20,7 @@ If the Blob store isn't connected, the app shows a yellow warning, because balan
 
 ## How it works
 
-- **Log on:** type your name, then the shared password. The app knows who you are from your name (any capitalisation). A name it has never seen joins the pot as a new person (up to 8).
+- **Log on:** type your name, then the shared password. The app knows who you are from your name (any capitalisation). Names match whatever the capitals or spaces. A name it has never seen first asks "Are you already in the pot?" so a typo can't create a second you; otherwise it joins as a new person (up to 8). Everyone can see who's in the pot on the home page. Wells can merge duplicates under Manage → Edit people, which keeps the balance as it is.
 - **Setup:** the first person to log on sets the opening balance and becomes the host.
 - **Profile picture:** new people are asked for a picture (they can skip it, and change it later under Manage). Its main colour tints your profile panel, Spotify-style; on dark colours the text turns white.
 - **Chart:** the balance history can show all time, this year, this month or this week. Hover (or touch) to see the balance at any point and the payment that changed it; drag across the chart to zoom in.

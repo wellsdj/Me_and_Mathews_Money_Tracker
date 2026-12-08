@@ -112,7 +112,7 @@ function setData(data) {
 }
 
 async function loadProfiles() {
-  try { S.profiles = (await api('GET', null, '/api/profile')).profiles || {}; } catch { S.profiles ||= {}; }
+  try { S.profiles = (await api('GET', null, '/api/profile')).profiles || {}; S.profilesAt = Date.now(); } catch { S.profiles ||= {}; }
 }
 
 async function refresh({ rerender = true } = {}) {
@@ -120,9 +120,12 @@ async function refresh({ rerender = true } = {}) {
   try {
     const key = (d) => d && JSON.stringify([d.balance, d.tx[0]?.id, d.config]);
     const before = key(S.data);
+    const who = (d) => (d?.config?.people || []).map((p) => p.id).join();
+    const peopleBefore = who(S.data);
+    const picsBefore = JSON.stringify(Object.keys(S.profiles || {}).map((k) => [k, S.profiles[k].at]));
     setData(await api('GET'));
-    if (!S.profiles) await loadProfiles();
-    if (rerender && before !== key(S.data)) render();
+    if (!S.profiles || peopleBefore !== who(S.data) || Date.now() - (S.profilesAt || 0) > 60e3) await loadProfiles();
+    if (rerender && (before !== key(S.data) || picsBefore !== JSON.stringify(Object.keys(S.profiles || {}).map((k) => [k, S.profiles[k].at])))) render();
   } catch (e) { console.warn(e.message); }
 }
 
@@ -206,7 +209,8 @@ function render() {
   if (!S.profiles) { shell('<p class="loading">Loading your account…</p>'); loadProfiles().then(render); return; }
   const v = S.view;
   if (v.name === 'avatar') return viewAvatar();
-  if (!S.profiles[S.me] && !localStorage.getItem('sc_skip_pic_' + S.me)) { S.view = { name: 'avatar', first: true }; return viewAvatar(); }
+  // ask for a picture once, when someone first joins; after that it's under Manage
+  if (v.joined && !S.profiles[S.me] && !localStorage.getItem('sc_skip_pic_' + S.me)) { S.view = { name: 'avatar', first: true }; return viewAvatar(); }
   if (v.name === 'move') return viewMove();
   if (v.name === 'detail') return viewDetail();
   if (v.name === 'manage') return viewManage();
@@ -219,6 +223,7 @@ function render() {
 // ---- log on: name, then password
 function viewLogon() {
   const step = S.logonStep || (S.name ? 'password' : 'name');
+  if (step === 'join') return viewJoinCheck();
   const right = step === 'name' ? `
       <h2>Log on</h2>
       <p class="lead">Start with your name. If you're new, you'll join the pot.</p>
@@ -281,9 +286,26 @@ function viewLogon() {
     if (!f.value) return showErr('Enter the password.');
     btn.disabled = true; btn.textContent = 'Logging on…';
     try {
-      const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: S.name, password: f.value }) });
+      const err = await logOn(S.name, f.value, false);
+      if (err) showErr(err);
+    } catch {
+      showErr('We could not reach the server. Check your connection and try again.');
+    }
+  });
+}
+
+// Returns an error message, or null once logged on (or moved to the "is this you?" step).
+async function logOn(name, password, join) {
+      const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, password, join }) });
       const data = await r.json().catch(() => ({}));
-      if (!r.ok) return showErr(data.error || 'We could not log you on. Please try again.');
+      if (!r.ok) return data.error || 'We could not log you on. Please try again.';
+      if (data.needsJoin) {
+        S.pending = { name: data.name, people: data.people, password }; // kept in memory only, for the next click
+        S.logonStep = 'join';
+        render();
+        return null;
+      }
+      S.pending = null;
       S.token = data.token; S.lastLogon = data.lastLogon; S.flash = null; S.logonStep = null;
       S.failedSince = data.failedSince || 0;
       S.name = data.name; setMe(data.me);
@@ -294,10 +316,42 @@ function viewLogon() {
       S.lastActivity = Date.now();
       S.view = { name: 'home', joined: data.joined };
       render();
-    } catch {
-      showErr('We could not reach the server. Check your connection and try again.');
-    }
-  });
+      return null;
+}
+
+// A name we haven't seen before: make sure it isn't someone already in the pot with a different spelling.
+function viewJoinCheck() {
+  const p = S.pending;
+  if (!p) { S.logonStep = 'name'; return render(); }
+  shell(`
+    <div class="logon-art">
+      <img src="/coin.png" alt="" />
+      <h1>Slate Coasters</h1>
+      <p>The shared pot for you and your friends.</p>
+    </div>
+    <div class="logon-form">
+      <h2>Are you already in the pot?</h2>
+      <p class="lead">Nobody called <strong>${esc(p.name)}</strong> has logged on before. If you're one of these people, choose your name so your payments stay together.</p>
+      <div id="err"></div>
+      <div class="who-pick">
+        ${p.people.map((n) => `<button class="btn btn-secondary" data-who="${esc(n)}">I'm ${esc(n)}</button>`).join('')}
+      </div>
+      <div class="btn-row" style="margin-top:18px">
+        <button class="btn btn-primary" id="new">I'm new, join as ${esc(p.name)}</button>
+        <button class="btn-link" id="back">Back</button>
+      </div>
+    </div>`, { mode: 'logon' });
+  const busy = (b) => $app.querySelectorAll('button').forEach((x) => (x.disabled = b));
+  const run = async (name, join) => {
+    busy(true);
+    try {
+      const err = await logOn(name, p.password, join);
+      if (err) { busy(false); $app.querySelector('#err').innerHTML = errorSummary(err); }
+    } catch { busy(false); $app.querySelector('#err').innerHTML = errorSummary('We could not reach the server. Check your connection and try again.'); }
+  };
+  $app.querySelectorAll('[data-who]').forEach((b) => b.addEventListener('click', () => { S.name = b.dataset.who; run(b.dataset.who, false); }));
+  on('#new', 'click', () => run(p.name, true));
+  on('#back', 'click', () => { S.pending = null; S.logonStep = 'name'; render(); });
 }
 
 // ---- first-time setup: whoever logs on first opens the pot and becomes host
@@ -335,7 +389,7 @@ function viewSetup() {
     btn.disabled = true; btn.textContent = 'Opening…';
     try {
       setData(await api('POST', { action: 'setup', start: toApiExpr(d.start) }));
-      S.setupDraft = null; S.profiles = null;
+      S.setupDraft = null; S.profiles = null; S.view = { name: 'home', joined: true };
       render();
     } catch (err) { d.error = err.message; render(); }
   };
@@ -650,6 +704,36 @@ const isEvent = (t) => t.kind === 'host' || t.kind === 'join';
 const amountHtml = (t) => t.kind === 'start' ? m(t.amount) : m(t.amount, { sign: true });
 const amountCls = (t) => (t.kind === 'in' ? 'green' : t.kind === 'out' ? 'pink' : '');
 
+function lastOnText(p) {
+  if (!p.seen) return 'Not logged on since this update';
+  const d = new Date(p.seen), today = new Date();
+  const y = new Date(); y.setDate(y.getDate() - 1);
+  const day = d.toDateString() === today.toDateString() ? 'today' : d.toDateString() === y.toDateString() ? 'yesterday'
+    : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  return `Last logged on ${day} at ${fmtTime(p.seen)}`;
+}
+
+function peoplePanel() {
+  const { tx } = S.data;
+  return `
+    <div class="panel panel-pad">
+      <div class="panel-head"><h2 class="sec-h">People in the pot</h2><span class="hint" style="margin:0">${people().length}</span></div>
+      <ul class="people-list">
+        ${people().map((p) => {
+          const mine = tx.filter((t) => t.by === p.id && (t.kind === 'in' || t.kind === 'out'));
+          const net = mine.reduce((a, t) => a + (t.kind === 'in' ? t.amount : -t.amount), 0);
+          return `<li>
+            ${avatarHtml(p.id, 'sm')}
+            <span class="tx"><span class="t">${esc(p.name)}${p.id === S.me ? ' <span class="tag">You</span>' : ''}${p.id === hostId() ? ' <span class="tag">Host</span>' : ''}</span>
+              <span class="s">${esc(lastOnText(p))}</span></span>
+            <span class="a"><span class="num ${net > 0 ? 'green' : net < 0 ? 'pink' : ''}">${mine.length ? m(net, { sign: true }) : ''}</span>
+              <span class="s">${mine.length ? `${mine.length} payment${mine.length === 1 ? '' : 's'}` : 'No payments yet'}</span></span>
+          </li>`;
+        }).join('')}
+      </ul>
+    </div>`;
+}
+
 function viewHome() {
   const { config, balance, tx } = S.data;
   const ins = tx.filter((t) => t.kind === 'in'), outs = tx.filter((t) => t.kind === 'out');
@@ -665,6 +749,7 @@ function viewHome() {
       <div class="col">
         ${chartPanel()}
         <div class="stats">${statCard('in', ins)}${statCard('out', outs)}</div>
+        ${peoplePanel()}
       </div>
       <div class="col right">
         <div class="baltile ${balance < 0 ? 'neg' : ''}">
@@ -951,7 +1036,27 @@ function viewPeople() {
           ${p.id === hostId() ? '<span class="tag">Host</span>' : `<button class="btn-link" data-rm="${i}">Remove</button>`}
         </div>`).join('')}
     </div>
-    <div class="btn-row"><button class="btn btn-primary" id="save">Save changes</button><button class="btn-link" id="cancel">Cancel</button></div>`, { tab: 'manage' });
+    <div class="btn-row"><button class="btn btn-primary" id="save">Save changes</button><button class="btn-link" id="cancel">Cancel</button></div>
+    ${people().length > 1 ? `
+      <h2 class="sec-h">Merge two people</h2>
+      <div class="panel panel-pad">
+        <p style="margin:0 0 12px">If someone logged on with a different spelling and ended up twice, merge them. Their payments move across. The balance doesn't change.</p>
+        <div class="merge-row">
+          <label class="label" for="m-from">Move everything from</label>
+          <select class="input" id="m-from">${people().filter((p) => p.id !== S.me).map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select>
+          <label class="label" for="m-into">into</label>
+          <select class="input" id="m-into">${people().map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select>
+        </div>
+        <div class="btn-row" style="margin-top:14px"><button class="btn btn-secondary" id="merge">Merge</button></div>
+      </div>` : ''}`, { tab: 'manage' });
+  on('#merge', 'click', async (e) => {
+    const from = $app.querySelector('#m-from').value, into = $app.querySelector('#m-into').value;
+    if (from === into) { v.error = 'Choose two different people.'; return render(); }
+    if (!confirm(`Merge ${nameOf(from)} into ${nameOf(into)}? ${nameOf(from)}'s payments will show as ${nameOf(into)}'s.`)) return;
+    e.target.disabled = true;
+    try { const msg = `${nameOf(from)} was merged into ${nameOf(into)}.`; S.data = await act({ action: 'merge', from, into }); S.profiles = null; await loadProfiles(); S.view = { name: 'manage', msg }; render(); }
+    catch (err) { v.error = err.message; render(); }
+  });
   $app.querySelectorAll('[data-i]').forEach((el) => el.addEventListener('input', () => (v.list[+el.dataset.i].name = el.value)));
   $app.querySelectorAll('[data-rm]').forEach((el) => el.addEventListener('click', () => { v.list.splice(+el.dataset.rm, 1); render(); }));
   on('#back', 'click', () => go({ name: 'manage' }));

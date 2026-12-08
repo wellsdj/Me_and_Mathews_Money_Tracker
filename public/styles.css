@@ -344,3 +344,22 @@ img.avatar { object-fit: cover; padding: 0; }
   .chart-help { display: none; }
   .seg button { padding: 5px 8px; }
 }
+
+/* people in the pot */
+.people-list { list-style: none; margin: 6px 0 0; padding: 0; }
+.people-list li { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid #eef0f8; }
+.people-list li:first-child { border-top: 0; }
+.people-list .tx { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.people-list .t { font-weight: 600; color: var(--ink); }
+.people-list .s { font-size: 13px; color: var(--muted, #7a7f99); }
+.people-list .a { display: flex; flex-direction: column; align-items: flex-end; text-align: right; font-weight: 700; }
+.people-list .a .s { font-weight: 400; }
+.people-list .tag { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: var(--lavender); color: var(--indigo); vertical-align: 2px; margin-left: 4px; }
+.green { color: var(--green); } .pink { color: var(--pink); }
+
+/* "are you already in the pot?" */
+.who-pick { display: flex; flex-wrap: wrap; gap: 10px; }
+
+/* merge two people */
+.merge-row { display: grid; grid-template-columns: auto 1fr; gap: 10px 14px; align-items: center; max-width: 460px; }
+.merge-row .label { margin: 0; }

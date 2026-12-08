@@ -102,11 +102,29 @@ export default async function handler(req, res) {
         const name = clean(p?.name, 24);
         if (!name) continue;
         const existing = p?.id && personIn(config, p.id);
-        people.push({ id: existing ? existing.id : id(), name });
+        people.push(existing ? { ...existing, name } : { id: id(), name });
       }
+      const keys = people.map((p) => store.nameKey(p.name));
+      if (new Set(keys).size !== keys.length) return send(res, 400, { error: 'Two people have the same name. Use Merge to combine them instead.' });
+      const meAfter = people.find((p) => p.id === by.id);
+      if (!meAfter || !isOwnerName(meAfter.name)) return send(res, 400, { error: "You can't rename or remove yourself" });
       if (!people.some((p) => p.id === config.host)) return send(res, 400, { error: "You can't remove the host" });
       if (!isOwnerName(by.name)) return send(res, 403, { error: 'Only Wells can edit people' });
       await store.updateConfig((c) => ({ ...c, people }));
+      return send(res, 200, await state(sess));
+    }
+
+    if (action === 'merge') {
+      if (!isOwnerName(by.name)) return send(res, 403, { error: 'Only Wells can merge people' });
+      const from = personIn(config, body.from), into = personIn(config, body.into);
+      if (!from || !into || from.id === into.id) return send(res, 400, { error: 'Choose two different people' });
+      if (from.id === by.id) return send(res, 400, { error: "You can't merge yourself into someone else" });
+      await store.mergePeople(from.id, into.id);
+      const pics = await store.profiles.read().catch(() => ({}));
+      if (pics[from.id]) {
+        if (!pics[into.id]) await store.profiles.set(into.id, pics[from.id]);
+        await store.profiles.remove(from.id);
+      }
       return send(res, 200, await state(sess));
     }
 
