@@ -124,7 +124,7 @@ async function refresh({ rerender = true } = {}) {
     const peopleBefore = who(S.data);
     const picsBefore = JSON.stringify(Object.keys(S.profiles || {}).map((k) => [k, S.profiles[k].at]));
     setData(await api('GET'));
-    if (!S.profiles || peopleBefore !== who(S.data) || Date.now() - (S.profilesAt || 0) > 60e3) await loadProfiles();
+    if (!S.profiles || peopleBefore !== who(S.data) ) await loadProfiles();
     if (rerender && (before !== key(S.data) || picsBefore !== JSON.stringify(Object.keys(S.profiles || {}).map((k) => [k, S.profiles[k].at])))) render();
   } catch (e) { console.warn(e.message); }
 }
@@ -1128,15 +1128,16 @@ setInterval(() => {
   }
 }, 1000);
 
-// keep the statement current while someone else uses it
+// keep the page current while someone else uses it. Every check is a storage read, and the
+// free Blob plan allows about 10,000 a month, so check every 45 s and only while the app is on screen.
 setInterval(() => {
   if (!document.hidden && S.token && S.data?.configured && ['home', 'statement'].includes(S.view.name) && !$overlay.innerHTML) refresh();
-}, 10000);
+}, 45000);
 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { S.hiddenAt = Date.now(); return; }
   if (S.token && S.hiddenAt && Date.now() - S.hiddenAt > HIDDEN_LOGOFF) logOff('For your security, you were logged off while the app was in the background.');
-  else if (S.token && S.view.name === 'home') refresh();
+  else if (S.token && ['home', 'statement'].includes(S.view.name)) { if (Date.now() - (S.profilesAt || 0) > 5 * 60e3) S.profiles = null; refresh(); } // back on screen: catch up (pictures at most every 5 min, listing them is a costly storage call)
 });
 
 history.replaceState({ n: 0 }, '');
